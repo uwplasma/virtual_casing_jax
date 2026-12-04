@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
+from .utils import active_platform
 from .virtual_casing import VirtualCasingJAX
 
 
@@ -921,7 +922,7 @@ class VirtualCasingExteriorField:
         # active targets first and those within the floor first, so that a chunk shares one rule
         level = jnp.where(active, 1 + tier, 0)
         rank = jnp.argsort(-level)
-        batch = min(points.shape[0], 4 if jax.default_backend() == "cpu" else 32)
+        batch = min(points.shape[0], 4 if active_platform() == "cpu" else 32)
         padding = (-points.shape[0]) % batch
 
         def chunks(a):

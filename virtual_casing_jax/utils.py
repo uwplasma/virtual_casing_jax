@@ -48,9 +48,15 @@ def _env_int(name: str):
         return None
 
 
+def active_platform() -> str:
+    """Platform the next computation runs on: a pinned ``jax.default_device`` wins over the default backend."""
+    pinned = jax.config.jax_default_device
+    return getattr(pinned, "platform", pinned) or jax.default_backend()
+
+
 def autotune_chunk_sizes(op: str, nsrc: int, ntrg: int, backend: str | None = None):
-    """Heuristic chunk sizes based on op type and backend."""
-    backend = backend or jax.default_backend()
+    """Heuristic chunk sizes based on op type and the platform that will run it."""
+    backend = backend or active_platform()
     op_key = op.lower()
 
     # Environment overrides
@@ -120,3 +126,15 @@ def build_offsurface_levels(
         levels.append((int(nt2), int(np2)))
         nt, npol = nt2, np2
     return tuple(levels)
+
+
+def resolve_chunk_sizes(op: str, chunk_size, target_chunk_size, *, nsrc: int, ntrg: int):
+    """Resolve source/target chunk sizes; ``"auto"`` (or ``None`` for the source) asks :func:`autotune_chunk_sizes`."""
+    src_auto, trg_auto = autotune_chunk_sizes(op, nsrc, ntrg)
+    if chunk_size is None or (isinstance(chunk_size, str) and chunk_size.lower() == "auto"):
+        chunk_size = src_auto
+    if isinstance(target_chunk_size, str) and target_chunk_size.lower() == "auto":
+        target_chunk_size = trg_auto
+    if target_chunk_size is not None and not isinstance(target_chunk_size, str):
+        target_chunk_size = int(target_chunk_size)
+    return int(chunk_size), target_chunk_size

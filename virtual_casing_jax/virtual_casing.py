@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import jax
 import jax.numpy as jnp
 
-from .utils import autotune_chunk_sizes, build_offsurface_levels, warn_if_x64_needed
+from .utils import autotune_chunk_sizes, build_offsurface_levels, resolve_chunk_sizes, warn_if_x64_needed
 from .surface_ops import (
     complete_vec_field,
     resample,
@@ -87,34 +87,9 @@ class VirtualCasingJAX:
         self._b_setup: QuadSetup | None = None
         self._jit_cache: dict[tuple, callable] = {}
 
-    def _resolve_chunk_sizes(
-        self,
-        op: str,
-        chunk_size,
-        target_chunk_size,
-        *,
-        nsrc: int,
-        ntrg: int,
-    ):
+    def _resolve_chunk_sizes(self, op: str, chunk_size, target_chunk_size, *, nsrc: int, ntrg: int):
         """Resolve source/target chunk sizes with optional auto tuning."""
-        chunk_auto = chunk_size is None or (isinstance(chunk_size, str) and chunk_size.lower() == "auto")
-        target_auto = isinstance(target_chunk_size, str) and target_chunk_size.lower() == "auto"
-
-        if chunk_auto:
-            src_auto, trg_auto = autotune_chunk_sizes(op, nsrc, ntrg)
-            chunk_size = src_auto
-            if target_auto:
-                target_chunk_size = trg_auto
-        else:
-            chunk_size = int(chunk_size)
-            if target_auto:
-                _, trg_auto = autotune_chunk_sizes(op, nsrc, ntrg)
-                target_chunk_size = trg_auto
-
-        if target_chunk_size is not None and not isinstance(target_chunk_size, str):
-            target_chunk_size = int(target_chunk_size)
-
-        return chunk_size, target_chunk_size
+        return resolve_chunk_sizes(op, chunk_size, target_chunk_size, nsrc=nsrc, ntrg=ntrg)
 
     def _resolve_pou_dtype(self, pou_dtype, value_dtype):
         if pou_dtype is None:
