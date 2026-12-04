@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 
-from .utils import autotune_chunk_sizes, warn_if_x64_needed
+from .utils import resolve_chunk_sizes as _resolve_chunk_sizes, warn_if_x64_needed
 from .surface_ops import (
     complete_vec_field,
     resample,
@@ -88,24 +88,6 @@ def _validate_on_surface_targets(X_trg, trg_nt: int, trg_np: int):
     return X_trg
 
 
-def _resolve_chunk_sizes(op: str, chunk_size, target_chunk_size, *, nsrc: int, ntrg: int):
-    chunk_auto = chunk_size is None or (isinstance(chunk_size, str) and chunk_size.lower() == "auto")
-    target_auto = isinstance(target_chunk_size, str) and target_chunk_size.lower() == "auto"
-
-    if chunk_auto:
-        src_auto, trg_auto = autotune_chunk_sizes(op, nsrc, ntrg)
-        chunk_size = src_auto
-        if target_auto:
-            target_chunk_size = trg_auto
-    else:
-        chunk_size = int(chunk_size)
-        if target_auto:
-            _, trg_auto = autotune_chunk_sizes(op, nsrc, ntrg)
-            target_chunk_size = trg_auto
-
-    if target_chunk_size is not None and not isinstance(target_chunk_size, str):
-        target_chunk_size = int(target_chunk_size)
-    return chunk_size, target_chunk_size
 
 
 def _resolve_pou_dtype(pou_dtype, value_dtype):
