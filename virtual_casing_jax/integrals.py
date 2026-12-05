@@ -27,6 +27,19 @@ from .kernels import laplace_fxd_u, laplace_fxd2_u, biotsavart_fx_u, biotsavart_
 from .surface_ops import upsample, resample, grad2d, surf_normal_area_elem, normal_orientation
 from .singular_quadrature import precompute_singular, select_patch_dim, INTERP_ORDER
 
+def _grid_to_polar(precomp, ngrid, dtype):
+    """Dense (npolar, ngrid) Lagrange interpolation from the patch grid to the polar nodes.
+
+    Each (polar node, grid node) pair occurs once, so building it is a scatter without
+    collisions, and the polar-to-grid sum in the kernels becomes a matrix product: no
+    colliding scatter-add, whose GPU atomics change the summation order run to run.
+    """
+    rows = jnp.arange(precomp.npolar)[:, None]
+    cols = precomp.interp_idx.reshape((precomp.npolar, -1))
+    w = precomp.M_G2P.reshape((precomp.npolar, -1))
+    return jnp.zeros((precomp.npolar, ngrid), w.dtype).at[rows, cols].add(w).astype(dtype)
+
+
 class OffsurfaceConvergenceError(RuntimeError):
     """Raised when eager off-surface refinement exhausts its finite budget."""
 
@@ -1285,17 +1298,13 @@ def laplace_fxd_u_eval_singular(
         MPolar = laplace_fxd_u(dxp, jnp.ones((precomp.npolar,)))
         MPolar = MPolar * (rp * precomp.Ppou)[:, None]
 
-        # scatter polar contributions back to grid
-        idx = precomp.interp_idx.reshape(-1)
-        w = precomp.M_G2P.reshape((precomp.npolar, -1))
-        for k in range(3):
-            contrib = (MPolar[:, k:k+1] * w).reshape(-1)
-            MGrid = MGrid.at[idx, k].add(contrib)
+        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
 
         if multi:
             return GiF @ MGrid  # (K, 3)
         return jnp.sum(GiF[:, None] * MGrid, axis=0)
 
+    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
     Trg_flat = X_trg.reshape((3, -1)).T
     corr_fn = partial(jax.checkpoint, prevent_cse=False)(corr_one) if remat else corr_one
     interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
@@ -1505,13 +1514,11 @@ def laplace_dx_u_eval_singular(
         MPolar = laplace_dx_u(dxp, Pn.T, jnp.ones((precomp.npolar,)))
         MPolar = MPolar * (rp * precomp.Ppou)
 
-        idx = precomp.interp_idx.reshape(-1)
-        w = precomp.M_G2P.reshape((precomp.npolar, -1))
-        contrib = (MPolar[:, None] * w).reshape(-1)
-        MGrid = MGrid.at[idx].add(contrib)
+        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
 
         return jnp.sum(GiF * MGrid)
 
+    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
     Trg_flat = X_trg.reshape((3, -1)).T
     corr_fn = jax.checkpoint(corr_one) if remat else corr_one
     interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
@@ -1706,15 +1713,11 @@ def laplace_fxd2_u_eval_singular(
         MPolar = MPolar.reshape((precomp.npolar, hedgehog_order, 9))
         MPolar = jnp.tensordot(MPolar, precomp.hedgehog_wts, axes=(1, 0))
 
-        # scatter polar contributions back to grid
-        idx = precomp.interp_idx.reshape(-1)
-        w = precomp.M_G2P.reshape((precomp.npolar, -1))
-        for k in range(9):
-            contrib = (MPolar[:, k:k+1] * w).reshape(-1)
-            MGrid = MGrid.at[idx, k].add(contrib)
+        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
 
         return jnp.sum(GiF[:, None] * MGrid, axis=0)
 
+    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
     Trg_flat = X_trg.reshape((3, -1)).T
     corr_fn = jax.checkpoint(corr_one) if remat else corr_one
     interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "gradb")
