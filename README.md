@@ -143,8 +143,11 @@ while the numerical surface geometry remains differentiable. Recreate the plan
 when geometry changes are large enough to alter the appropriate quadrature.
 
 Performance features:
+- Fused singular quadrature: the three components of `J = B x n` and `B.n`
+  share one pass over geometry, `1/r^3` kernels and polar-patch interpolation.
 - Source/target tiling with auto-tuned chunk sizes.
-- Rematerialization hooks for GradB singular correction.
+- Checkpointed target chunks (`remat=True` by default for `B` and `GradB`), so
+  reverse-mode memory is bounded by a chunk.
 - Optional target-scan mode to reduce GradB peak memory (`scan_targets`).
 - Mixed-precision POU/patch tables with float64 outputs.
 - Bundled Quas3/LHD/W7X geometry assets (converted from SCTL .mat).

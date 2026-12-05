@@ -249,18 +249,22 @@ class VirtualCasingJAX:
                 (optim_aspect_ratio * quad_np_aligned) / (self.nfp_eff * self.trg_nt)))
             setup = self._build_quad_setup(quad_nt_aligned, quad_np_aligned)
             c = jnp.broadcast_to(constant, setup.normal.shape)
-            kwargs = dict(
-                digits=digits, chunk_size=1024, orient=setup.orient,
-                target_chunk_size=autotune_chunk_sizes(
-                    "b", quad_nt_aligned * quad_np_aligned, trg_nt_self * trg_np_self)[1])
-            args = (setup.quad_coord, setup.dX)
-            grid = (self.trg_nt, self.trg_np, self.nfp_eff)
-            gradG_J = laplace_fxd_u_eval_vec_singular(
-                *args, cross_prod(c, setup.normal), *grid, **kwargs)
-            gradG_BdotN = laplace_fxd_u_eval_singular(
-                *args, dot_prod(c, setup.normal), *grid, **kwargs)
-            field = curl_single_layer_gradient(jnp.asarray(gradG_J).reshape((3, 3, self.trg_nt, self.trg_np)))
-            field = field + jnp.asarray(gradG_BdotN).reshape((3, self.trg_nt, self.trg_np))
+            densities = jnp.concatenate(
+                (cross_prod(c, setup.normal), dot_prod(c, setup.normal)[None, ...]),
+                axis=0,
+            )
+            patch_dim0, patch_idx = self._get_patch_idx(setup, digits)
+            trg_chunk = autotune_chunk_sizes(
+                "b", quad_nt_aligned * quad_np_aligned, trg_nt_self * trg_np_self
+            )[1]
+            gradG = jax.jit(
+                lambda qc, dx, dens, ori, pidx: laplace_fxd_u_eval_singular(
+                    qc, dx, dens, self.trg_nt, self.trg_np, self.nfp_eff,
+                    digits=digits, patch_dim0=patch_dim0, patch_idx=pidx,
+                    chunk_size=1024, target_chunk_size=trg_chunk, orient=ori,
+                )
+            )(setup.quad_coord, setup.dX, densities, setup.orient, patch_idx)
+            field = curl_single_layer_gradient(gradG[:3]) + gradG[3]
             err = float(jnp.max(jnp.abs(0.5 * constant - field)))
             if err < 10 ** (-digits):
                 break
@@ -720,7 +724,7 @@ class VirtualCasingJAX:
         X_trg = self._validate_on_surface_targets(X_trg)
 
         if remat is None:
-            remat = False
+            remat = True
 
         pou_dtype = self._resolve_pou_dtype(pou_dtype, B0.dtype)
         patch_dtype = self._resolve_patch_dtype(patch_dtype, B0.dtype)
@@ -768,10 +772,11 @@ class VirtualCasingJAX:
         if patch_dim0 is None or patch_idx is None:
             patch_dim0, patch_idx = self._get_patch_idx(self._b_setup, digits)
 
-        gradG_J = laplace_fxd_u_eval_vec_singular(
+        densities = jnp.concatenate((J, BdotN[None, ...]), axis=0)
+        gradG = laplace_fxd_u_eval_singular(
             self._b_setup.quad_coord,
             self._b_setup.dX,
-            J,
+            densities,
             self.trg_nt,
             self.trg_np,
             self.nfp_eff,
@@ -787,28 +792,8 @@ class VirtualCasingJAX:
             interp_block_size=interp_block_size,
             remat=remat,
         )
-        gradG_J = jnp.asarray(gradG_J).reshape((3, 3, self.trg_nt, self.trg_np))
-
-        gradG_BdotN = laplace_fxd_u_eval_singular(
-            self._b_setup.quad_coord,
-            self._b_setup.dX,
-            BdotN,
-            self.trg_nt,
-            self.trg_np,
-            self.nfp_eff,
-            X_trg=X_trg,
-            digits=digits,
-            patch_dim0=patch_dim0,
-            chunk_size=chunk_size,
-            target_chunk_size=target_chunk_size,
-            patch_idx=patch_idx,
-            orient=self._b_setup.orient,
-            pou_dtype=pou_dtype,
-            patch_dtype=patch_dtype,
-            interp_block_size=interp_block_size,
-            remat=remat,
-        )
-        gradG_BdotN = jnp.asarray(gradG_BdotN).reshape((3, self.trg_nt, self.trg_np))
+        gradG_J = gradG[:3]
+        gradG_BdotN = gradG[3]
 
         B_on_trg = resample(
             B0_complete,
