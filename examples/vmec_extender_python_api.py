@@ -16,7 +16,7 @@ import jax
 import numpy as np
 
 from vmex import read_wout
-from vmex.core.freeboundary_diff import surface_field_data_from_wout
+from vmex.core.virtual_casing import surface_field_data_from_wout
 from virtual_casing_jax import ExteriorFieldConfig, VirtualCasingExteriorField
 
 

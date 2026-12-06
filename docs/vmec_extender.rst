@@ -77,12 +77,12 @@ from a VMEX state via ``surface_field_data_from_state``):
 .. code-block:: console
 
    $ python -m pip install --upgrade "vmex[freeb]"
-   $ python -c "from vmex.core.freeboundary_diff import have_virtual_casing_jax; assert have_virtual_casing_jax()"
+   $ python -c "from virtual_casing_jax import VirtualCasingExteriorField"
 
 .. code-block:: python
 
    from vmex import read_wout
-   from vmex.core.freeboundary_diff import surface_field_data_from_wout
+   from vmex.core.virtual_casing import surface_field_data_from_wout
    from virtual_casing_jax import ExteriorFieldConfig, VirtualCasingExteriorField
 
    wout = read_wout("wout_circular_tokamak.nc")

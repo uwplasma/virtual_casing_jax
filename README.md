@@ -80,7 +80,7 @@ interpreter that runs VMEX:
 
 ```bash
 python -m pip install --upgrade "vmex[freeb]"
-python -c "from vmex.core.freeboundary_diff import have_virtual_casing_jax; assert have_virtual_casing_jax()"
+python -c "from virtual_casing_jax import VirtualCasingExteriorField"
 ```
 
 Or install from a local source checkout:
