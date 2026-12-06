@@ -128,6 +128,12 @@ def test_public_methods_fail_fast_before_setup_or_without_targets():
     with pytest.raises(ValueError, match="compute_internal_gradB_jit does not support X_trg"):
         vc.compute_internal_gradB_jit(B0, X_trg=X_trg)
 
+    for name in ("external_B", "internal_B", "external_gradB", "internal_gradB"):
+        with pytest.raises(TypeError, match="Did you mean 'chunk_size'"):
+            getattr(vc, f"compute_{name}_jit")(B0, chunksize=8)
+    with pytest.raises(TypeError, match="inside your own jax.jit"):
+        vc.compute_external_B_jit(B0, precision=None)
+
     with pytest.raises(ValueError, match="X_trg must be provided"):
         vc.compute_external_B_autodiff(B0, X_trg=None)
 

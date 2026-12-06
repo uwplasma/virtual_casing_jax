@@ -85,7 +85,9 @@ class VirtualCasing:
             from simsopt.geo.surfacerzfourier import SurfaceRZFourier
             from simsopt.geo.surface import best_nphi_over_ntheta
         except Exception as exc:  # pragma: no cover
-            raise RuntimeError("simsopt is required for from_vmec().") from exc
+            raise RuntimeError(
+                f"VirtualCasing.from_vmec() needs simsopt ({exc}). Install it with: pip install simsopt"
+            ) from exc
 
         if not isinstance(vmec, Vmec):
             vmec = Vmec(vmec)
@@ -307,7 +309,12 @@ class VirtualCasing:
 
     def plot(self, ax=None, show=True):
         """Plot B_external_normal and B_external_normal_extended."""
-        import matplotlib.pyplot as plt
+        try:
+            import matplotlib.pyplot as plt
+        except ImportError as exc:
+            raise ImportError(
+                'VirtualCasing.plot() needs matplotlib. Install it with: pip install "matplotlib"'
+            ) from exc
 
         if ax is None:
             fig, ax = plt.subplots()
