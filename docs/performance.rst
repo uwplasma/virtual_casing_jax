@@ -86,6 +86,9 @@ A call uses JAX's default device, and JAX's default precision unless ``JAX_ENABL
    * - Setting
      - Default
      - Change it when
+   * - ``remat`` (``B`` and ``GradB``)
+     - ``True``
+     - Forward-only calls where checkpointing's recomputation is not wanted
    * - ``B_xyz_sharded(devices=)``
      - opt-in; all JAX devices
      - A large target batch on several devices

@@ -27,6 +27,18 @@ from .kernels import laplace_fxd_u, laplace_fxd2_u, biotsavart_fx_u, biotsavart_
 from .surface_ops import upsample, resample, grad2d, surf_normal_area_elem, normal_orientation
 from .singular_quadrature import precompute_singular, select_patch_dim, INTERP_ORDER
 
+def _grid_to_polar(precomp, ngrid, dtype):
+    """Dense (npolar, ngrid) Lagrange interpolation from the patch grid to the polar nodes.
+
+    Each (polar node, grid node) pair occurs once, so building it is a scatter without
+    collisions, and the polar-to-grid sum in the kernels becomes a matrix product: no
+    colliding scatter-add, whose GPU atomics change the summation order run to run.
+    """
+    rows = jnp.arange(precomp.npolar)[:, None]
+    cols = precomp.interp_idx.reshape((precomp.npolar, -1))
+    w = precomp.M_G2P.reshape((precomp.npolar, -1))
+    return jnp.zeros((precomp.npolar, ngrid), w.dtype).at[rows, cols].add(w).astype(dtype)
+
 
 class OffsurfaceConvergenceError(RuntimeError):
     """Raised when eager off-surface refinement exhausts its finite budget."""
@@ -113,13 +125,12 @@ def laplace_fxd_u_eval(
 
     X_src: (3, nt, np) or (3, nsrc)
     X_trg: (3, nt, np) or (3, ntrg)
-    density: (nt, np) or (nsrc,)
+    density: (nt, np), (nsrc,), or multi-channel (K, nt, np) / (K, nsrc)
     area_elem: (nt, np) or (nsrc,)
-    Returns: (3, ntrg) or (3, nt, np) matching X_trg layout.
+    Returns: (3, ntrg) for scalar density, or (K, 3, ntrg) for multi-channel.
     """
     X_src = _flatten_soa(X_src, "X_src")
     X_trg = _flatten_soa(X_trg, "X_trg")
-    density = jnp.asarray(density).reshape(-1)
     area_elem = jnp.asarray(area_elem).reshape(-1)
 
     if X_src.shape[0] != 3 or X_trg.shape[0] != 3:
@@ -127,49 +138,68 @@ def laplace_fxd_u_eval(
 
     nsrc = X_src.shape[1]
     ntrg = X_trg.shape[1]
-    if density.shape[0] != nsrc or area_elem.shape[0] != nsrc:
+    if area_elem.shape[0] != nsrc:
         raise ValueError("density/area_elem must match source grid size")
 
-    weights = density * area_elem
+    density_arr = jnp.asarray(density)
+    multi = (density_arr.ndim == 3) or (
+        density_arr.ndim == 2 and density_arr.shape[1] == nsrc and density_arr.size != nsrc
+    )
+    if multi:
+        k_ch = density_arr.shape[0]
+        density_flat = density_arr.reshape((k_ch, -1))
+        if density_flat.shape[1] != nsrc:
+            raise ValueError("density/area_elem must match source grid size")
+        weights = density_flat * area_elem[None, :]  # (K, nsrc)
+    else:
+        density_flat = density_arr.reshape(-1)
+        if density_flat.shape[0] != nsrc:
+            raise ValueError("density/area_elem must match source grid size")
+        weights = density_flat * area_elem  # (nsrc,)
+
     Xs = jnp.transpose(X_src, (1, 0))  # (nsrc, 3)
     Xt = jnp.transpose(X_trg, (1, 0))  # (ntrg, 3)
+
+    def _tile_sum(dx, wc):
+        if multi:
+            g = laplace_fxd_u(dx, jnp.ones((dx.shape[1],), dtype=dx.dtype))
+            return jnp.einsum("tsj,ks->ktj", g, wc)
+        return jnp.sum(laplace_fxd_u(dx, wc), axis=1)
 
     if chunk_size is None or chunk_size <= 0:
         if target_chunk_size is None or target_chunk_size <= 0:
             dx = Xt[:, None, :] - Xs[None, :, :]
-            contrib = laplace_fxd_u(dx, weights)
-            out = jnp.sum(contrib, axis=1)
-            return jnp.transpose(out, (1, 0))
+            out = _tile_sum(dx, weights)
+            return jnp.transpose(out, (0, 2, 1)) if multi else jnp.transpose(out, (1, 0))
         chunk_size = 0
 
     # Pad sources to chunk size
     Xs, pad_src = _pad_to_multiple(Xs, 0, chunk_size if chunk_size > 0 else 1)
     if pad_src:
-        weights = jnp.pad(weights, (0, pad_src))
+        weights = jnp.pad(weights, ((0, 0), (0, pad_src)) if multi else (0, pad_src))
     nsrc_pad = Xs.shape[0]
     n_chunks = 1 if chunk_size <= 0 else nsrc_pad // chunk_size
-    if chunk_size <= 0:
-        X_chunks = Xs.reshape((1, nsrc_pad, 3))
-        w_chunks = weights.reshape((1, nsrc_pad))
-    else:
-        X_chunks = Xs.reshape((n_chunks, chunk_size, 3))
-        w_chunks = weights.reshape((n_chunks, chunk_size))
+    c_len = nsrc_pad if chunk_size <= 0 else chunk_size
+    X_chunks = Xs.reshape((n_chunks, c_len, 3))
+    w_chunks = (
+        weights.reshape((k_ch, n_chunks, c_len)).transpose(1, 0, 2)
+        if multi
+        else weights.reshape((n_chunks, c_len))
+    )
 
     if target_chunk_size is None or target_chunk_size <= 0:
         @partial(jax.checkpoint, prevent_cse=False)
         def scan_fn(acc, xs):
             Xc, wc = xs
             dx = Xt[:, None, :] - Xc[None, :, :]
-            contrib = laplace_fxd_u(dx, wc)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
+            return acc + _tile_sum(dx, wc), None
 
-        init = jnp.zeros((ntrg, 3), dtype=Xs.dtype)
+        init = jnp.zeros((k_ch, ntrg, 3) if multi else (ntrg, 3), dtype=Xs.dtype)
         out, _ = jax.lax.scan(scan_fn, init, (X_chunks, w_chunks))
-        return jnp.transpose(out, (1, 0))
+        return jnp.transpose(out, (0, 2, 1)) if multi else jnp.transpose(out, (1, 0))
 
     # Target blocking
-    Xt, pad_trg = _pad_to_multiple(Xt, 0, target_chunk_size)
+    Xt, _ = _pad_to_multiple(Xt, 0, target_chunk_size)
     ntrg_pad = Xt.shape[0]
     n_tchunks = ntrg_pad // target_chunk_size
     Xt_chunks = Xt.reshape((n_tchunks, target_chunk_size, 3))
@@ -179,15 +209,16 @@ def laplace_fxd_u_eval(
         def scan_fn(acc, xs):
             Xc, wc = xs
             dx = Xt_chunk[:, None, :] - Xc[None, :, :]
-            contrib = laplace_fxd_u(dx, wc)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
+            return acc + _tile_sum(dx, wc), None
 
-        init = jnp.zeros((target_chunk_size, 3), dtype=Xs.dtype)
+        init = jnp.zeros((k_ch, target_chunk_size, 3) if multi else (target_chunk_size, 3), dtype=Xs.dtype)
         out, _ = jax.lax.scan(scan_fn, init, (X_chunks, w_chunks))
         return out
 
     _, outs = jax.lax.scan(lambda c, x: (c, eval_chunk(x)), None, Xt_chunks)
+    if multi:
+        out = jnp.transpose(outs, (1, 0, 2, 3)).reshape((k_ch, ntrg_pad, 3))[:, :ntrg, :]
+        return jnp.transpose(out, (0, 2, 1))
     out = outs.reshape((ntrg_pad, 3))[:ntrg]
     return jnp.transpose(out, (1, 0))
 
@@ -317,19 +348,14 @@ def laplace_fxd_u_eval_vec(
     density_vec: (3, nt, np) or (3, nsrc)
     Returns: (3, 3, ntrg) with first index over density component.
     """
-    density_vec = _flatten_soa(density_vec, "density_vec")
-    return jax.vmap(
-        lambda dens: laplace_fxd_u_eval(
-            X_src,
-            X_trg,
-            dens,
-            area_elem,
-            chunk_size=chunk_size,
-            target_chunk_size=target_chunk_size,
-        ),
-        in_axes=0,
-        out_axes=0,
-    )(density_vec)
+    return laplace_fxd_u_eval(
+        X_src,
+        X_trg,
+        _flatten_soa(density_vec, "density_vec"),
+        area_elem,
+        chunk_size=chunk_size,
+        target_chunk_size=target_chunk_size,
+    )
 
 
 def biotsavart_fx_u_eval(
@@ -1215,7 +1241,12 @@ def laplace_fxd_u_eval_singular(
         patch_idx = _build_patch_indices(t_flat, p_flat, nt, npol, patch_dim0)
     X_flat = X_src.reshape((3, -1))
     dX_flat = dX_src.reshape((6, -1))
-    dens_flat = density.reshape(-1)
+    multi = density.ndim == 3
+    if multi:
+        k_ch = density.shape[0]
+        dens_flat = density.reshape((k_ch, -1))
+    else:
+        dens_flat = density.reshape(-1)
 
     def gather(values, idx):
         return jax.vmap(lambda ii: values[:, ii])(idx)
@@ -1267,23 +1298,21 @@ def laplace_fxd_u_eval_singular(
         MPolar = laplace_fxd_u(dxp, jnp.ones((precomp.npolar,)))
         MPolar = MPolar * (rp * precomp.Ppou)[:, None]
 
-        # scatter polar contributions back to grid
-        idx = precomp.interp_idx.reshape(-1)
-        w = precomp.M_G2P.reshape((precomp.npolar, -1))
-        for k in range(3):
-            contrib = (MPolar[:, k:k+1] * w).reshape(-1)
-            MGrid = MGrid.at[idx, k].add(contrib)
+        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
 
+        if multi:
+            return GiF @ MGrid  # (K, 3)
         return jnp.sum(GiF[:, None] * MGrid, axis=0)
 
+    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
     Trg_flat = X_trg.reshape((3, -1)).T
-    corr_fn = jax.checkpoint(corr_one) if remat else corr_one
+    corr_fn = partial(jax.checkpoint, prevent_cse=False)(corr_one) if remat else corr_one
     interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
 
     if target_chunk_size is None or target_chunk_size <= 0:
         G = gather(X_flat, patch_idx)  # (Ntrg, 3, Ngrid)
         Gg = gather(dX_flat, patch_idx)  # (Ntrg, 6, Ngrid)
-        GF = jax.vmap(lambda idx: dens_flat[idx])(patch_idx)  # (Ntrg, Ngrid)
+        GF = gather(dens_flat, patch_idx) if multi else jax.vmap(lambda idx: dens_flat[idx])(patch_idx)
         corr = jax.vmap(corr_fn)(G, Gg, GF, Trg_flat)
     else:
         ntrg = Trg_flat.shape[0]
@@ -1296,19 +1325,25 @@ def laplace_fxd_u_eval_singular(
         patch_chunks = patch_idx.reshape((n_chunks, target_chunk_size, -1))
         trg_chunks = Trg_flat.reshape((n_chunks, target_chunk_size, 3))
 
-        def scan_fn(carry, xs):
-            pidx_chunk, trg_chunk = xs
-            G = gather(X_flat, pidx_chunk)
-            Gg = gather(dX_flat, pidx_chunk)
-            GF = jax.vmap(lambda idx: dens_flat[idx])(pidx_chunk)
-            corr_chunk = jax.vmap(corr_fn)(G, Gg, GF, trg_chunk)
-            return carry, corr_chunk
+        def eval_patch_chunk(xf, dxf, df, pidx_chunk, trg_chunk):
+            G = gather(xf, pidx_chunk)
+            Gg = gather(dxf, pidx_chunk)
+            GF = gather(df, pidx_chunk) if multi else jax.vmap(lambda idx: df[idx])(pidx_chunk)
+            return jax.vmap(corr_one)(G, Gg, GF, trg_chunk)
 
-        _, corr_chunks = jax.lax.scan(scan_fn, None, (patch_chunks, trg_chunks))
-        corr = corr_chunks.reshape((ntrg_pad, -1))[:ntrg]
+        if remat:
+            eval_patch_chunk = partial(jax.checkpoint, prevent_cse=False)(eval_patch_chunk)
+        _, corr_chunks = jax.lax.scan(
+            lambda c, x: (c, eval_patch_chunk(X_flat, dX_flat, dens_flat, *x)), None, (patch_chunks, trg_chunks)
+        )
+        corr = corr_chunks.reshape((ntrg_pad, k_ch, 3) if multi else (ntrg_pad, 3))[:ntrg]
+
+    if multi:
+        corr = jnp.transpose(corr, (1, 2, 0)).reshape((k_ch, 3, trg_nt, trg_np))
+        base = base.reshape((k_ch, 3, trg_nt, trg_np))
+        return base + corr
 
     corr = corr.T.reshape((3, trg_nt, trg_np))
-
     base = base.reshape((3, trg_nt, trg_np))
     return base + corr
 
@@ -1333,31 +1368,26 @@ def laplace_fxd_u_eval_vec_singular(
     interp_block_size: int | str | None = "auto",
     remat: bool = False,
 ):
-    density_vec = jnp.asarray(density_vec)
-    return jax.vmap(
-        lambda dens: laplace_fxd_u_eval_singular(
-            X_src,
-            dX_src,
-            dens,
-            trg_nt,
-            trg_np,
-            nfp,
-            X_trg=X_trg,
-            digits=digits,
-            patch_dim0=patch_dim0,
-            rad_dim=rad_dim,
-            chunk_size=chunk_size,
-            target_chunk_size=target_chunk_size,
-            patch_idx=patch_idx,
-            orient=orient,
-            pou_dtype=pou_dtype,
-            patch_dtype=patch_dtype,
-            interp_block_size=interp_block_size,
-            remat=remat,
-        ),
-        in_axes=0,
-        out_axes=0,
-    )(density_vec)
+    return laplace_fxd_u_eval_singular(
+        X_src,
+        dX_src,
+        jnp.asarray(density_vec),
+        trg_nt,
+        trg_np,
+        nfp,
+        X_trg=X_trg,
+        digits=digits,
+        patch_dim0=patch_dim0,
+        rad_dim=rad_dim,
+        chunk_size=chunk_size,
+        target_chunk_size=target_chunk_size,
+        patch_idx=patch_idx,
+        orient=orient,
+        pou_dtype=pou_dtype,
+        patch_dtype=patch_dtype,
+        interp_block_size=interp_block_size,
+        remat=remat,
+    )
 
 
 def laplace_dx_u_eval_singular(
@@ -1484,13 +1514,11 @@ def laplace_dx_u_eval_singular(
         MPolar = laplace_dx_u(dxp, Pn.T, jnp.ones((precomp.npolar,)))
         MPolar = MPolar * (rp * precomp.Ppou)
 
-        idx = precomp.interp_idx.reshape(-1)
-        w = precomp.M_G2P.reshape((precomp.npolar, -1))
-        contrib = (MPolar[:, None] * w).reshape(-1)
-        MGrid = MGrid.at[idx].add(contrib)
+        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
 
         return jnp.sum(GiF * MGrid)
 
+    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
     Trg_flat = X_trg.reshape((3, -1)).T
     corr_fn = jax.checkpoint(corr_one) if remat else corr_one
     interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
@@ -1685,15 +1713,11 @@ def laplace_fxd2_u_eval_singular(
         MPolar = MPolar.reshape((precomp.npolar, hedgehog_order, 9))
         MPolar = jnp.tensordot(MPolar, precomp.hedgehog_wts, axes=(1, 0))
 
-        # scatter polar contributions back to grid
-        idx = precomp.interp_idx.reshape(-1)
-        w = precomp.M_G2P.reshape((precomp.npolar, -1))
-        for k in range(9):
-            contrib = (MPolar[:, k:k+1] * w).reshape(-1)
-            MGrid = MGrid.at[idx, k].add(contrib)
+        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
 
         return jnp.sum(GiF[:, None] * MGrid, axis=0)
 
+    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
     Trg_flat = X_trg.reshape((3, -1)).T
     corr_fn = jax.checkpoint(corr_one) if remat else corr_one
     interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "gradb")

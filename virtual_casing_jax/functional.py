@@ -294,7 +294,7 @@ def _compute_B_signed(
         surface_coord, quad_nt, quad_np, orient=orient
     )
     if remat is None:
-        remat = False
+        remat = True
     value_dtype = jnp.asarray(B0).dtype
     warn_if_x64_needed(digits, value_dtype)
     X_trg = _validate_on_surface_targets(X_trg, trg_nt, trg_np)
@@ -326,10 +326,11 @@ def _compute_B_signed(
     J = cross_prod(B_quad, normal)
     BdotN = dot_prod(B_quad, normal)
 
-    gradG_J = laplace_fxd_u_eval_vec_singular(
+    densities = jnp.concatenate((J, BdotN[None, ...]), axis=0)
+    gradG = laplace_fxd_u_eval_singular(
         quad_coord,
         dX,
-        J,
+        densities,
         trg_nt,
         trg_np,
         nfp_eff,
@@ -345,28 +346,8 @@ def _compute_B_signed(
         interp_block_size=interp_block_size,
         remat=remat,
     )
-    gradG_J = jnp.asarray(gradG_J).reshape((3, 3, trg_nt, trg_np))
-
-    gradG_BdotN = laplace_fxd_u_eval_singular(
-        quad_coord,
-        dX,
-        BdotN,
-        trg_nt,
-        trg_np,
-        nfp_eff,
-        X_trg=X_trg,
-        digits=digits,
-        patch_dim0=patch_dim0,
-        chunk_size=chunk_size,
-        target_chunk_size=target_chunk_size,
-        patch_idx=patch_idx,
-        orient=orient,
-        pou_dtype=pou_dtype,
-        patch_dtype=patch_dtype,
-        interp_block_size=interp_block_size,
-        remat=remat,
-    )
-    gradG_BdotN = jnp.asarray(gradG_BdotN).reshape((3, trg_nt, trg_np))
+    gradG_J = gradG[:3]
+    gradG_BdotN = gradG[3]
 
     B_on_trg = resample(B0_complete, nfp_eff * src_nt, src_np, nfp_eff * trg_nt, trg_np)
     B_on = B_on_trg[:, :trg_nt, :]
