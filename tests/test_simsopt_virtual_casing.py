@@ -384,6 +384,10 @@ def test_from_vmec_reports_missing_simsopt_dependency(monkeypatch):
     with pytest.raises(RuntimeError, match="needs simsopt.*pip install simsopt"):
         VirtualCasing.from_vmec("dummy-wout.nc", src_nphi=4, filename=None)
 
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
+    with pytest.raises(ImportError, match='pip install "matplotlib"'):
+        VirtualCasing.plot(object.__new__(VirtualCasing))
+
 
 @pytest.mark.large
 @REQUIRES_SIMSOPT
