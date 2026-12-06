@@ -16,6 +16,8 @@
 """High-level Virtual Casing routines in JAX."""
 from __future__ import annotations
 
+import difflib
+import inspect
 import math
 from dataclasses import dataclass, field
 
@@ -76,6 +78,19 @@ class PrecisionPlan:
     quad_np: int
     patch_dim0: int
     patch_idx: jax.Array
+
+
+def _check_jit_kwargs(method: str, target, kwargs) -> None:
+    """Reject keywords a ``*_jit`` method would drop once its compiled function is cached."""
+    allowed = (set(inspect.signature(target).parameters) | {"X_trg", "donate"}) - {
+        "B0", "precision", "patch_dim0", "patch_idx"}
+    for name in sorted(set(kwargs) - allowed):
+        close = difflib.get_close_matches(name, sorted(allowed), n=1)
+        hint = f" Did you mean '{close[0]}'?" if close else ""
+        if name == "precision":
+            hint = f" Pass precision to {target.__name__}() inside your own jax.jit."
+        raise TypeError(f"{method}() got an unexpected keyword argument '{name}'.{hint} "
+                        f"Accepted: {', '.join(sorted(allowed))}")
 
 
 class VirtualCasingJAX:
@@ -625,6 +640,7 @@ class VirtualCasingJAX:
 
     def compute_external_gradB_jit(self, B0, **kwargs):
         """JIT-compiled version of compute_external_gradB."""
+        _check_jit_kwargs("compute_external_gradB_jit", self.compute_external_gradB, kwargs)
         if "X_trg" in kwargs and kwargs["X_trg"] is not None:
             raise ValueError("compute_external_gradB_jit does not support X_trg")
         donate = bool(kwargs.pop("donate", False))
@@ -895,6 +911,7 @@ class VirtualCasingJAX:
 
     def compute_external_B_jit(self, B0, **kwargs):
         """JIT-compiled version of compute_external_B."""
+        _check_jit_kwargs("compute_external_B_jit", self.compute_external_B, kwargs)
         if "X_trg" in kwargs and kwargs["X_trg"] is not None:
             raise ValueError("compute_external_B_jit does not support X_trg; jit externally if needed")
         donate = bool(kwargs.pop("donate", False))
@@ -959,6 +976,7 @@ class VirtualCasingJAX:
 
     def compute_internal_B_jit(self, B0, **kwargs):
         """JIT-compiled version of compute_internal_B."""
+        _check_jit_kwargs("compute_internal_B_jit", self.compute_internal_B, kwargs)
         if "X_trg" in kwargs and kwargs["X_trg"] is not None:
             raise ValueError("compute_internal_B_jit does not support X_trg; jit externally if needed")
         donate = bool(kwargs.pop("donate", False))
@@ -1067,6 +1085,7 @@ class VirtualCasingJAX:
 
     def compute_internal_gradB_jit(self, B0, **kwargs):
         """JIT-compiled version of compute_internal_gradB."""
+        _check_jit_kwargs("compute_internal_gradB_jit", self.compute_internal_gradB, kwargs)
         if "X_trg" in kwargs and kwargs["X_trg"] is not None:
             raise ValueError("compute_internal_gradB_jit does not support X_trg")
         donate = bool(kwargs.pop("donate", False))

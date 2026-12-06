@@ -381,7 +381,7 @@ def test_virtual_casing_plot_is_testable_without_matplotlib_dependency(monkeypat
 def test_from_vmec_reports_missing_simsopt_dependency(monkeypatch):
     monkeypatch.setitem(sys.modules, "simsopt.mhd.vmec_diagnostics", None)
 
-    with pytest.raises(RuntimeError, match="simsopt is required"):
+    with pytest.raises(RuntimeError, match="needs simsopt.*pip install simsopt"):
         VirtualCasing.from_vmec("dummy-wout.nc", src_nphi=4, filename=None)
 
 
