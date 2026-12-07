@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,10 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from benchmarks.external._git import git_commit as _git_commit  # noqa: E402
 
 FIELD_NAMES = ("B_total_xyz", "B_plasma_xyz", "B_coils_xyz")
 POINT_ALIASES = ("xyz", "points_xyz", "target_xyz", "targets_xyz")
@@ -50,20 +53,6 @@ CSV_NORMAL_COLUMNS = (
     ("n_x", "n_y", "n_z"),
     ("nx", "ny", "nz"),
 )
-
-
-def _git_commit(path: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "HEAD"],
-            check=True,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        return None
-    return result.stdout.strip()
 
 
 def _as_array(value: Any, name: str) -> np.ndarray:

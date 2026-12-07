@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -24,19 +23,7 @@ DEFAULT_EXTERNAL_ROOT = os.environ.get("VIRTUAL_CASING_CPP_ROOT")
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-
-def _git_commit(path: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "HEAD"],
-            check=True,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        return None
-    return result.stdout.strip()
+from benchmarks.external._git import git_commit as _git_commit  # noqa: E402
 
 
 def _unflatten(arr: Any, nt: int, npol: int) -> np.ndarray:
