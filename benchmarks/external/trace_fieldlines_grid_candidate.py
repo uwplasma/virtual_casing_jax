@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import subprocess
 import sys
 from typing import Any
 
@@ -21,20 +20,10 @@ from scipy.ndimage import map_coordinates
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-
-def _git_commit(path: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "HEAD"],
-            check=True,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        return None
-    return result.stdout.strip()
+from benchmarks.external._git import git_commit as _git_commit  # noqa: E402
 
 
 def _require_uniform_axis(axis: np.ndarray, name: str) -> float:

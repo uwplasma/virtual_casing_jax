@@ -14,7 +14,6 @@ from collections import defaultdict
 import csv
 import json
 from pathlib import Path
-import subprocess
 import sys
 from typing import Any
 
@@ -22,6 +21,10 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from benchmarks.external._git import git_commit as _git_commit  # noqa: E402
 
 XYZ_ALIASES = ("poincare_xyz", "points_xyz", "xyz", "poincare_points_xyz")
 RPHIZ_ALIASES = ("poincare_rphiz", "rphiz", "R_phi_Z", "poincare_R_phi_Z")
@@ -29,20 +32,6 @@ CONNECTION_ALIASES = ("connection_lengths", "connection_length", "connection_len
 HIT_ALIASES = ("hit_mask", "wall_hit", "wall_hits", "connected")
 ID_ALIASES = ("line_id", "fieldline_id", "seed_id")
 SECTION_ALIASES = ("section_phi", "phi_section", "poincare_phi")
-
-
-def _git_commit(path: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "HEAD"],
-            check=True,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        return None
-    return result.stdout.strip()
 
 
 def _as_points(value: Any, name: str) -> np.ndarray:
