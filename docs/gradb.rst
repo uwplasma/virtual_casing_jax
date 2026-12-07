@@ -183,9 +183,8 @@ The GradB path exposes several knobs to balance speed and memory:
 - ``pou_dtype="auto"`` (or ``"float32"``) casts POU/polar tables to
   float32 while keeping the final accumulation in float64.
 - ``patch_dtype="auto"`` (or ``"float32"``) casts the patch interpolation
-  weights and patch gathers inside the singular correction to float32,
-  reducing the largest intermediate tensors while preserving output
-  precision.
+  weights and patch gathers inside the singular correction to float32.
+  This shrinks the largest intermediate tensors and preserves output precision.
 - ``interp_block_size="auto"`` (or an integer) blocks the polar
   interpolation in the singular correction. This reduces temporary
   memory at the cost of additional loop overhead.

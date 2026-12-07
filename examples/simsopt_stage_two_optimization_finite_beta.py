@@ -15,6 +15,7 @@ The objective is given by
 
 import os
 from pathlib import Path
+import jax
 import numpy as np
 from scipy.optimize import minimize
 from simsopt.field import BiotSavart, Current, coils_via_symmetries
@@ -74,14 +75,15 @@ out_dir.mkdir(parents=True, exist_ok=True)
 # the results.
 head, tail = os.path.split(vmec_file)
 vc_filename = os.path.join(head, tail.replace('wout', 'vcasing'))
-print('virtual casing data file:', vc_filename)
+print('virtual casing data file:', vc_filename, flush=True)
 if os.path.isfile(vc_filename):
-    print('Loading saved virtual casing result')
+    print('Loading saved virtual casing result', flush=True)
     vc = VirtualCasing.load(vc_filename)
 else:
     # Virtual casing must not have been run yet.
-    print('Running the virtual casing calculation')
+    print(f"Evaluating virtual casing on {jax.default_backend()}", flush=True)
     vc = VirtualCasing.from_vmec(vmec_file, src_nphi=vc_src_nphi, trgt_nphi=nphi, trgt_ntheta=ntheta)
+    print("Virtual casing complete", flush=True)
 
 # Initialize the boundary magnetic surface:
 s = SurfaceRZFourier.from_wout(vmec_file, range="half period", nphi=nphi, ntheta=ntheta)
@@ -137,7 +139,7 @@ def fun(dofs):
     cl_string = ", ".join([f"{J.J():.1f}" for J in Jls])
     outstr += f", Len=sum([{cl_string}])={sum(J.J() for J in Jls):.1f}"
     outstr += f", ║∇J║={np.linalg.norm(grad):.1e}"
-    print(outstr)
+    print(outstr, flush=True)
     return 1e-4*J, 1e-4*grad
 
 
@@ -145,7 +147,7 @@ print("""
 ################################################################################
 ### Perform a Taylor test ######################################################
 ################################################################################
-""")
+""", flush=True)
 f = fun
 dofs = JF.x
 np.random.seed(1)
@@ -155,13 +157,13 @@ dJh = sum(dJ0 * h)
 for eps in [1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7]:
     J1, _ = f(dofs + eps*h)
     J2, _ = f(dofs - eps*h)
-    print("err", (J1-J2)/(2*eps) - dJh)
+    print("err", (J1-J2)/(2*eps) - dJh, flush=True)
 
 print("""
 ################################################################################
 ### Run the optimisation #######################################################
 ################################################################################
-""")
+""", flush=True)
 res = minimize(fun, dofs, jac=True, method='L-BFGS-B', options={'maxiter': MAXITER, 'maxcor': 300, 'ftol': 1e-20, 'gtol': 1e-20}, tol=1e-20)
 dofs = res.x
 curves_to_vtk(curves, out_dir / "curves_opt")
