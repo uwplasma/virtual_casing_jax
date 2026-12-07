@@ -10,41 +10,15 @@ VirtualCasing backend for the virtual-casing calculation.
 Rogerio Jorge, April 2023
 """
 import os
-import jax
-
-jax.config.update("jax_enable_x64", True)
-
-import numpy as np
 from math import isnan
 from pathlib import Path
-from scipy.optimize import minimize
-from simsopt.util import MpiPartition, comm_world
-from simsopt._core.util import ObjectiveFailure
-from simsopt import make_optimizable
-from simsopt._core.finite_difference import MPIFiniteDifference
-from simsopt.field import BiotSavart, Current, coils_via_symmetries
-from simsopt.mhd import Vmec, QuasisymmetryRatioResidual
-from virtual_casing_jax import VirtualCasing
-from simsopt.objectives import SquaredFlux, QuadraticPenalty, LeastSquaresProblem
-from simsopt.geo import (CurveLength, CurveCurveDistance, MeanSquaredCurvature,
-                         LpCurveCurvature, ArclengthVariation, curves_to_vtk, create_equally_spaced_curves)
 
-
-def proc0_print(*args):
-    if comm_world.rank == 0:
-        print(*args, flush=True)
-
-
-mpi = MpiPartition()
-parent_path = str(Path(__file__).parent.resolve())
-os.chdir(parent_path)
 ##########################################################################################
 ############## Input parameters
 ##########################################################################################
 MAXITER_stage_2 = 10
 MAXITER_single_stage = 10
 max_mode = 1
-vmec_input_filename = os.path.join(parent_path, 'inputs', 'input.QH_finitebeta')  # bundled input
 ncoils = 3
 aspect_ratio_target = 7.0
 CC_THRESHOLD = 0.08
@@ -53,7 +27,6 @@ CURVATURE_THRESHOLD = 7
 MSC_THRESHOLD = 10
 nphi_VMEC = 34
 ntheta_VMEC = 34
-vc_src_nphi = ntheta_VMEC
 nmodes_coils = 7
 coils_objective_weight = 1e+3
 aspect_ratio_weight = 1
@@ -74,6 +47,37 @@ ARCLENGTH_WEIGHT = 1e-9  # Weight for the arclength variation penalty in the obj
 ##########################################################################################
 directory = 'optimization_QH_finitebeta'
 vmec_verbose = False
+
+vc_src_nphi = ntheta_VMEC
+parent_path = str(Path(__file__).parent.resolve())
+vmec_input_filename = os.path.join(parent_path, 'inputs', 'input.QH_finitebeta')  # bundled input
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import numpy as np
+from scipy.optimize import minimize
+from simsopt.util import MpiPartition, comm_world
+from simsopt._core.util import ObjectiveFailure
+from simsopt import make_optimizable
+from simsopt._core.finite_difference import MPIFiniteDifference
+from simsopt.field import BiotSavart, Current, coils_via_symmetries
+from simsopt.mhd import Vmec, QuasisymmetryRatioResidual
+from virtual_casing_jax import VirtualCasing
+from simsopt.objectives import SquaredFlux, QuadraticPenalty, LeastSquaresProblem
+from simsopt.geo import (CurveLength, CurveCurveDistance, MeanSquaredCurvature,
+                         LpCurveCurvature, ArclengthVariation, curves_to_vtk, create_equally_spaced_curves)
+
+
+def proc0_print(*args):
+    if comm_world.rank == 0:
+        print(*args)
+
+
+mpi = MpiPartition()
+os.chdir(parent_path)
+
 # Create output directories
 this_path = os.path.join(parent_path, directory)
 os.makedirs(this_path, exist_ok=True)
@@ -94,7 +98,6 @@ surf = vmec.boundary
 # Finite Beta Virtual Casing Principle
 proc0_print(f"Evaluating virtual casing on {jax.default_backend()}")
 vc = VirtualCasing.from_vmec(vmec, src_nphi=vc_src_nphi, trgt_nphi=nphi_VMEC, trgt_ntheta=ntheta_VMEC, filename=None)
-proc0_print("Virtual casing complete")
 total_current_vmec = vmec.external_current() / (2 * surf.nfp)
 ##########################################################################################
 ##########################################################################################
@@ -161,7 +164,7 @@ def fun_coils(dofss, info):
         kap_string = ", ".join(f"{np.max(c.kappa()):.1f}" for c in base_curves)
         msc_string = ", ".join(f"{j.J():.1f}" for j in Jmscs)
         outstr += f" lengths=sum([{cl_string}])={sum(j.J() for j in Jls):.1f}, curv=[{kap_string}],msc=[{msc_string}]"
-        print(outstr, flush=True)
+        print(outstr)
     return J, grad
 
 ##########################################################################################
@@ -179,9 +182,7 @@ def fun_J(prob, coils_prob):
     if np.any(previous_surf_dofs != prob.x):  # Only run virtual casing if surface dofs have changed
         previous_surf_dofs = prob.x
         try:
-            proc0_print(f"Evaluating virtual casing on {jax.default_backend()}")
             vc = VirtualCasing.from_vmec(vmec, src_nphi=vc_src_nphi, trgt_nphi=nphi_VMEC, trgt_ntheta=ntheta_VMEC, filename=None)
-            proc0_print("Virtual casing complete")
             Jf.target = vc.B_external_normal
         except ObjectiveFailure:
             pass
@@ -240,7 +241,6 @@ dofs = np.concatenate((JF.x, vmec.x))
 bs.set_points(surf.gamma().reshape((-1, 3)))
 proc0_print(f"Evaluating virtual casing on {jax.default_backend()}")
 vc = VirtualCasing.from_vmec(vmec, src_nphi=vc_src_nphi, trgt_nphi=nphi_VMEC, trgt_ntheta=ntheta_VMEC, filename=None)
-proc0_print("Virtual casing complete")
 Jf = SquaredFlux(surf, bs, definition="local", target=vc.B_external_normal)
 proc0_print(f"Aspect ratio before optimization: {vmec.aspect()}")
 proc0_print(f"Mean iota before optimization: {vmec.mean_iota()}")

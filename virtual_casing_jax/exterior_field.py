@@ -531,7 +531,7 @@ class VirtualCasingExteriorField:
         if self.config.branch not in ("internal", "external"):
             raise ValueError("ExteriorFieldConfig.branch must be 'internal' or 'external'")
 
-        dtype = _as_dtype(self.config.dtype)
+        dtype = jax.dtypes.canonicalize_dtype(_as_dtype(self.config.dtype))
         gamma = _check_soa3("surface_data.gamma", surface_data.gamma).astype(dtype)
         B_total = _check_soa3("surface_data.B_total", surface_data.B_total).astype(dtype)
         normal = _check_soa3("surface_data.normal", surface_data.normal).astype(dtype)
