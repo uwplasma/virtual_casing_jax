@@ -2,48 +2,42 @@
 
 Run from an environment containing VMEX and this package:
 
-    python examples/vmec_extender_python_api.py wout_example.nc
+    python examples/vmec_extender_python_api.py
+
+Set WOUT below to the path to your VMEC or VMEX equilibrium.
 """
 
 from __future__ import annotations
 
-import argparse
+from pathlib import Path
+
+import jax
 
 import numpy as np
 
 from vmex import read_wout
-from vmex.core.freeboundary_diff import surface_field_data_from_wout
+from vmex.core.virtual_casing import surface_field_data_from_wout
 from virtual_casing_jax import ExteriorFieldConfig, VirtualCasingExteriorField
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("wout", help="VMEC/VMEX wout NetCDF file")
-    parser.add_argument("--nphi", type=int, default=32)
-    parser.add_argument("--ntheta", type=int, default=32)
-    parser.add_argument("--digits", type=int, default=8)
-    parser.add_argument(
-        "--target",
-        type=float,
-        nargs=3,
-        metavar=("X", "Y", "Z"),
-        default=(2.5, 0.0, 0.0),
-        help="Cartesian target point",
-    )
-    args = parser.parse_args()
+jax.config.update("jax_enable_x64", True)
 
-    wout = read_wout(args.wout)
-    surface = surface_field_data_from_wout(
-        wout,
-        nphi=args.nphi,
-        ntheta=args.ntheta,
-    )
-    field = VirtualCasingExteriorField(surface, ExteriorFieldConfig(digits=args.digits))
+WOUT = Path("wout_example.nc")
+NPHI = 32
+NTHETA = 32
+DIGITS = 8
+TARGET_XYZ = (2.5, 0.0, 0.0)
 
-    target_xyz = np.asarray([args.target])
-    B, estimate = field.B_plasma_xyz(target_xyz, return_estimate=True)
-    print("B_plasma_xyz:", np.asarray(B), "relative error estimate:", np.asarray(estimate))
+print(f"Reading {WOUT} and preparing the surface on {jax.default_backend()}", flush=True)
+wout = read_wout(str(WOUT))
+surface = surface_field_data_from_wout(
+    wout,
+    nphi=NPHI,
+    ntheta=NTHETA,
+)
+field = VirtualCasingExteriorField(surface, ExteriorFieldConfig(digits=DIGITS))
 
-
-if __name__ == "__main__":
-    main()
+target_xyz = np.asarray([TARGET_XYZ])
+print("Compiling and evaluating the exterior field", flush=True)
+B, estimate = field.B_plasma_xyz(target_xyz, return_estimate=True)
+print("B_plasma_xyz:", np.asarray(B), "relative error estimate:", np.asarray(estimate), flush=True)

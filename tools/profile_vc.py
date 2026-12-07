@@ -72,6 +72,7 @@ def get_digits(prefix: str):
 
 
 def profile(args: argparse.Namespace):
+    print(f"Profiling {args.case} {args.mode} {args.op} on {jax.default_backend()} (jit={args.jit})", flush=True)
     kind_map = {
         "B": "computeB",
         "GradB": "computeGradB",
@@ -183,20 +184,25 @@ def profile(args: argparse.Namespace):
             target_chunk_size=args.target_chunk_size,
         )
 
-    # Warmup (compile / cache)
-    for _ in range(args.warmup):
+    for step in range(args.warmup):
+        print(f"Warmup {step + 1}/{args.warmup} (first call compiles)", flush=True)
         out = call()
         jax.block_until_ready(out)
+
+    if args.warmup:
+        print("Warmup complete", flush=True)
 
     if args.trace_dir:
         jax.profiler.start_trace(args.trace_dir)
 
-    for _ in range(args.repeat):
+    for step in range(args.repeat):
+        print(f"Profile run {step + 1}/{args.repeat}", flush=True)
         out = call()
         jax.block_until_ready(out)
 
     if args.trace_dir:
         jax.profiler.stop_trace()
+    print("Profile complete", flush=True)
 
 
 def main():

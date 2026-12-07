@@ -182,7 +182,7 @@ Monte Carlo samples). These functions use ``vmap`` to avoid Python loops.
 
 For many target points of one exterior field, pass an ``(n, 3)`` array to
 ``B_xyz`` so source geometry and quadrature plans are reused. On a multi-GPU
-process, ``B_xyz_sharded(points)`` additionally partitions the target axis
+process, ``B_xyz_sharded(points)`` partitions the target axis
 over all visible JAX devices while replicating the much smaller surface data.
 Pass ``devices=[...]`` to select a subset. Sharding one-point ODE calls adds
 overhead and is intentionally not automatic. The convenience method stages

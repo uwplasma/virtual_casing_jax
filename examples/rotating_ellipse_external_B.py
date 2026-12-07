@@ -7,6 +7,7 @@ It uses an analytic reference field based on elliptic integrals.
 """
 from __future__ import annotations
 
+import jax
 import numpy as np
 
 try:
@@ -15,6 +16,13 @@ except Exception as exc:  # pragma: no cover
     raise RuntimeError("This example requires scipy (scipy.special.ellipk/ellipe).") from exc
 
 from virtual_casing_jax.virtual_casing import VirtualCasingJAX
+
+jax.config.update("jax_enable_x64", True)
+
+NFP = 4
+DIGITS = (3, 6, 9)
+HALF_PERIODS = (True, False)
+EXPECTED_ERRORS = (2e-4, 2e-8, 1e-9)
 
 
 def rotating_ellipse_gamma(nfp: int, half_period: bool, nphi: int, ntheta: int) -> np.ndarray:
@@ -88,51 +96,46 @@ def reference_B(nfp: int, half_period: bool, nphi: int, ntheta: int):
     return B_external, B_internal
 
 
-def run():
-    expected_errors = [2e-4, 2e-8, 1e-9]
-    nfp = 4
-    for j in range(3):
-        digits = 3 + 3 * j
-        for half_period in (True, False):
-            nphi_factor = 1 if half_period else 2
-            nphi = nphi_factor * 10
-            ntheta = 20
-            src_nphi = nphi_factor * 3 * digits
-            src_ntheta = 15 * digits
-            trg_nphi = nphi_factor * 19
-            trg_ntheta = 29
+for digits, expected_error in zip(DIGITS, EXPECTED_ERRORS, strict=True):
+    for half_period in HALF_PERIODS:
+        print(f"Preparing digits={digits} half_period={half_period} on {jax.default_backend()}", flush=True)
+        nphi_factor = 1 if half_period else 2
+        nphi = nphi_factor * 10
+        ntheta = 20
+        src_nphi = nphi_factor * 3 * digits
+        src_ntheta = 15 * digits
+        trg_nphi = nphi_factor * 19
+        trg_ntheta = 29
 
-            X = rotating_ellipse_gamma(nfp, half_period, nphi, ntheta)
-            X = np.transpose(X, (2, 0, 1))  # to SoA (3, nphi, ntheta)
+        X = rotating_ellipse_gamma(NFP, half_period, nphi, ntheta)
+        X = np.transpose(X, (2, 0, 1))  # to SoA (3, nphi, ntheta)
 
-            Bext_trg, Bint_trg = reference_B(nfp, half_period, trg_nphi, trg_ntheta)
-            Bext_src, Bint_src = reference_B(nfp, half_period, src_nphi, src_ntheta)
-            B_total_src = np.transpose(Bext_src + Bint_src, (2, 0, 1))
+        Bext_trg, Bint_trg = reference_B(NFP, half_period, trg_nphi, trg_ntheta)
+        Bext_src, Bint_src = reference_B(NFP, half_period, src_nphi, src_ntheta)
+        B_total_src = np.transpose(Bext_src + Bint_src, (2, 0, 1))
 
-            vc = VirtualCasingJAX()
-            vc.setup(
-                digits,
-                nfp,
-                half_period,
-                nphi,
-                ntheta,
-                X,
-                src_nphi,
-                src_ntheta,
-                trg_nphi,
-                trg_ntheta,
-            )
+        vc = VirtualCasingJAX()
+        vc.setup(
+            digits,
+            NFP,
+            half_period,
+            nphi,
+            ntheta,
+            X,
+            src_nphi,
+            src_ntheta,
+            trg_nphi,
+            trg_ntheta,
+        )
 
-            Bext = vc.compute_external_B(B_total_src)
-            B_err = np.asarray(Bext) - np.transpose(Bext_trg, (2, 0, 1))
-            max_val = np.abs(B_total_src).max()
-            max_rel_err = np.abs(B_err).max() / max_val
-            print(
-                f"digits={digits:2d} half_period={half_period} "
-                f"max_rel_err={max_rel_err:.3e} "
-                f"(target < {expected_errors[j]:.1e})"
-            )
-
-
-if __name__ == "__main__":
-    run()
+        print("Computing the field (first call compiles)", flush=True)
+        Bext = vc.compute_external_B(B_total_src)
+        B_err = np.asarray(Bext) - np.transpose(Bext_trg, (2, 0, 1))
+        max_val = np.abs(B_total_src).max()
+        max_rel_err = np.abs(B_err).max() / max_val
+        print(
+            f"digits={digits:2d} half_period={half_period} "
+            f"max_rel_err={max_rel_err:.3e} "
+            f"(target < {expected_error:.1e})",
+            flush=True,
+        )

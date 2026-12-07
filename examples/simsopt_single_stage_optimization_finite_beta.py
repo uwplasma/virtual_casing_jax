@@ -10,11 +10,12 @@ VirtualCasing backend for the virtual-casing calculation.
 Rogerio Jorge, April 2023
 """
 import os
+import jax
 import numpy as np
 from math import isnan
 from pathlib import Path
 from scipy.optimize import minimize
-from simsopt.util import MpiPartition, proc0_print, comm_world
+from simsopt.util import MpiPartition, comm_world
 from simsopt._core.util import ObjectiveFailure
 from simsopt import make_optimizable
 from simsopt._core.finite_difference import MPIFiniteDifference
@@ -24,6 +25,11 @@ from virtual_casing_jax import VirtualCasing
 from simsopt.objectives import SquaredFlux, QuadraticPenalty, LeastSquaresProblem
 from simsopt.geo import (CurveLength, CurveCurveDistance, MeanSquaredCurvature,
                          LpCurveCurvature, ArclengthVariation, curves_to_vtk, create_equally_spaced_curves)
+
+
+def proc0_print(*args):
+    if comm_world.rank == 0:
+        print(*args, flush=True)
 
 
 mpi = MpiPartition()
@@ -83,7 +89,9 @@ surf = vmec.boundary
 ##########################################################################################
 ##########################################################################################
 # Finite Beta Virtual Casing Principle
+proc0_print(f"Evaluating virtual casing on {jax.default_backend()}")
 vc = VirtualCasing.from_vmec(vmec, src_nphi=vc_src_nphi, trgt_nphi=nphi_VMEC, trgt_ntheta=ntheta_VMEC, filename=None)
+proc0_print("Virtual casing complete")
 total_current_vmec = vmec.external_current() / (2 * surf.nfp)
 ##########################################################################################
 ##########################################################################################
@@ -150,7 +158,7 @@ def fun_coils(dofss, info):
         kap_string = ", ".join(f"{np.max(c.kappa()):.1f}" for c in base_curves)
         msc_string = ", ".join(f"{j.J():.1f}" for j in Jmscs)
         outstr += f" lengths=sum([{cl_string}])={sum(j.J() for j in Jls):.1f}, curv=[{kap_string}],msc=[{msc_string}]"
-        print(outstr)
+        print(outstr, flush=True)
     return J, grad
 
 ##########################################################################################
@@ -168,7 +176,9 @@ def fun_J(prob, coils_prob):
     if np.any(previous_surf_dofs != prob.x):  # Only run virtual casing if surface dofs have changed
         previous_surf_dofs = prob.x
         try:
+            proc0_print(f"Evaluating virtual casing on {jax.default_backend()}")
             vc = VirtualCasing.from_vmec(vmec, src_nphi=vc_src_nphi, trgt_nphi=nphi_VMEC, trgt_ntheta=ntheta_VMEC, filename=None)
+            proc0_print("Virtual casing complete")
             Jf.target = vc.B_external_normal
         except ObjectiveFailure:
             pass
@@ -225,7 +235,9 @@ prob = LeastSquaresProblem.from_tuples(objective_tuple)
 previous_surf_dofs = prob.x
 dofs = np.concatenate((JF.x, vmec.x))
 bs.set_points(surf.gamma().reshape((-1, 3)))
+proc0_print(f"Evaluating virtual casing on {jax.default_backend()}")
 vc = VirtualCasing.from_vmec(vmec, src_nphi=vc_src_nphi, trgt_nphi=nphi_VMEC, trgt_ntheta=ntheta_VMEC, filename=None)
+proc0_print("Virtual casing complete")
 Jf = SquaredFlux(surf, bs, definition="local", target=vc.B_external_normal)
 proc0_print(f"Aspect ratio before optimization: {vmec.aspect()}")
 proc0_print(f"Mean iota before optimization: {vmec.mean_iota()}")

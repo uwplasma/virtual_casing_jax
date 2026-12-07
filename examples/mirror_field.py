@@ -19,6 +19,13 @@ Z0, Z1 = -1.0, 1.0
 INSIDE, OUTSIDE = (jnp.array([0.0, 0.0, 0.1]), jnp.array([0.0, 0.0, 1.0e3])), (jnp.array([2.5, 0.0, 0.3]), jnp.array([1.0e3, 0.0, 0.0]))
 
 
+# Targets outside the wall, above a cap, next to the rim, and close to the wall.
+OUTSIDE_TARGETS = jnp.array(
+    [[1.5, 0.3, 0.2], [0.2, 0.1, 1.5], [1.0 + 1e-3, 0.0, 1.0 + 1e-3], [1.0 + 1e-6, 0.0, 0.2]]
+)
+INSIDE_TARGETS = jnp.array([[0.3, 0.2, 0.1], [0.5, 0.0, 0.6], [1.0 - 1e-3, 0.0, 0.2]])
+
+
 def dipole(x, source):
     centre, moment = source
     r = x - centre
@@ -31,14 +38,15 @@ radius = lambda z, v: 1.0 + 0 * z + 0 * v
 wall = lambda z, v: jnp.stack((radius(z, v) * jnp.cos(v), radius(z, v) * jnp.sin(v), z + 0 * v))
 cap = lambda z: lambda w, v: total(jnp.stack((w * radius(z, v) * jnp.cos(v), w * radius(z, v) * jnp.sin(v), z + 0 * v)))
 field = MirrorExteriorField(mirror_panels(radius, Z0, Z1, lambda z, v: total(wall(z, v)), cap(Z0), cap(Z1)))
-print("net flux / total |flux| (zero for a solenoidal trace):", float(field.flux_defect()))
+print("net flux / total |flux| (zero for a solenoidal trace):", float(field.flux_defect()), flush=True)
 
-# targets outside the wall, above a cap, next to the rim, and a micrometre from the wall
-outside = jnp.array([[1.5, 0.3, 0.2], [0.2, 0.1, 1.5], [1.0 + 1e-3, 0.0, 1.0 + 1e-3], [1.0 + 1e-6, 0.0, 0.2]])
-inside = jnp.array([[0.3, 0.2, 0.1], [0.5, 0.0, 0.6], [1.0 - 1e-3, 0.0, 0.2]])
-for name, points, branch, truth in (("outside", outside, "internal", jax.vmap(lambda x: dipole(x, INSIDE))(outside)),
-                                    ("inside", inside, "external", jax.vmap(lambda x: dipole(x, OUTSIDE))(inside))):
+for name, points, branch, source in (
+    ("outside", OUTSIDE_TARGETS, "internal", INSIDE),
+    ("inside", INSIDE_TARGETS, "external", OUTSIDE),
+):
+    print(f"Computing the mirror field {name} the surface on {jax.default_backend()}", flush=True)
+    truth = jax.vmap(lambda x: dipole(x, source))(points)
     (B, gradB), estimate = field.B_and_derivatives_xyz(points, order=1, branch=branch)
     error = jnp.max(jnp.abs(B - truth), axis=1) / jnp.max(jnp.abs(truth))
-    print(f"{name}: error {np.asarray(error)}  estimate {np.asarray(estimate)}")
+    print(f"{name}: error {np.asarray(error)}  estimate {np.asarray(estimate)}", flush=True)
     assert float(error.max()) < 1e-6
