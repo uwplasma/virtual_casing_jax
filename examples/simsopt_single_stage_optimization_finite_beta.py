@@ -11,6 +11,9 @@ Rogerio Jorge, April 2023
 """
 import os
 import jax
+
+jax.config.update("jax_enable_x64", True)
+
 import numpy as np
 from math import isnan
 from pathlib import Path

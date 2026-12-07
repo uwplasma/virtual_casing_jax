@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,6 +20,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from benchmarks.external._git import git_commit as _git_commit  # noqa: E402
 
 DEFAULT_WOUT = (
     ROOT
@@ -34,20 +35,6 @@ DEFAULT_BNORM = (
     / "test_files"
     / "bnorm.20220102-01-053-003_QH_nfp4_aspect6p5_beta0p05_iteratedWithSfincs"
 )
-
-
-def _git_commit(path: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "HEAD"],
-            check=True,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        return None
-    return result.stdout.strip()
 
 
 def _package_root(module_file: str | None) -> Path | None:
