@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import warnings
 
 import jax
@@ -43,6 +44,18 @@ def test_autotune_follows_a_pinned_default_device(monkeypatch):
         assert autotune_chunk_sizes("b", nsrc=18432, ntrg=512) == (512, 64)
 
 
+@contextlib.contextmanager
+def _x64(enabled):
+    # jax.enable_x64 does not exist on JAX 0.6.2, the newest JAX on Python 3.10.
+    # The config flag exists on every supported version; restore it afterwards.
+    old = bool(jax.config.jax_enable_x64)
+    jax.config.update("jax_enable_x64", enabled)
+    try:
+        yield
+    finally:
+        jax.config.update("jax_enable_x64", old)
+
+
 @pytest.fixture
 def fresh_precision_warning(monkeypatch):
     monkeypatch.setattr(vc_utils, "_precision_warning_emitted", False)
@@ -50,7 +63,7 @@ def fresh_precision_warning(monkeypatch):
 
 @pytest.mark.parametrize("x64_enabled", [False, True])
 def test_precision_warning_names_the_remedy_for_the_active_x64_mode(fresh_precision_warning, x64_enabled):
-    with jax.enable_x64(x64_enabled):
+    with _x64(x64_enabled):
         with pytest.warns(RuntimeWarning, match="float32 precision") as caught:
             warn_if_x64_needed(8, jnp.float32)
 
