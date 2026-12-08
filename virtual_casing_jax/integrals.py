@@ -81,16 +81,61 @@ def curl_single_layer_gradient(grad):
     )
 
 
-def _pad_to_multiple(x, axis: int, chunk: int):
-    if chunk is None or chunk <= 0:
-        return x, 0
-    n = x.shape[axis]
-    pad = (-n) % chunk
-    if pad:
-        pad_width = [(0, 0)] * x.ndim
-        pad_width[axis] = (0, pad)
-        x = jnp.pad(x, pad_width)
-    return x, pad
+def _pad_axis(x, axis, pad):
+    if not pad:
+        return x
+    widths = [(0, 0)] * x.ndim
+    widths[axis] = (0, pad)
+    return jnp.pad(x, widths)
+
+
+def _regular_block_reduce(
+    Xs, Xt, source_values, tile_sum, value_shape, chunk_size, target_chunk_size, *,
+    source_axis=0, target_axis=0,
+):
+    """Reduce regular tiles in source order with the given source and target axes."""
+    block_sources = chunk_size is not None and chunk_size > 0
+    block_targets = target_chunk_size is not None and target_chunk_size > 0
+    if not block_sources and not block_targets:
+        return tile_sum(Xt[:, None, :] - Xs[None, :, :], *source_values)
+
+    nsrc = Xs.shape[0]
+    if block_sources:
+        src_pad = (-nsrc) % chunk_size
+        n_src_chunks = (nsrc + src_pad) // chunk_size
+    else:
+        src_pad = 0
+        n_src_chunks, chunk_size = 1, nsrc
+
+    def pack_source(value, axis):
+        shape = value.shape[:axis] + (n_src_chunks, chunk_size) + value.shape[axis + 1:]
+        return jnp.moveaxis(_pad_axis(value, axis, src_pad).reshape(shape), axis, 0)
+
+    source_chunks = (pack_source(Xs, 0), *(pack_source(value, source_axis) for value in source_values))
+
+    def eval_chunk(targets):
+        @partial(jax.checkpoint, prevent_cse=False)
+        def scan_fn(acc, inputs):
+            positions, *values = inputs
+            dx = targets[:, None, :] - positions[None, :, :]
+            return acc + tile_sum(dx, *values), None
+
+        shape = value_shape[:target_axis] + (targets.shape[0],) + value_shape[target_axis:]
+        init = jnp.zeros(shape, dtype=Xs.dtype)
+        out, _ = jax.lax.scan(scan_fn, init, source_chunks)
+        return out
+
+    if not block_targets:
+        return eval_chunk(Xt)
+
+    ntrg = Xt.shape[0]
+    trg_pad = (-ntrg) % target_chunk_size
+    ntrg_pad = ntrg + trg_pad
+    target_chunks = _pad_axis(Xt, 0, trg_pad).reshape((ntrg_pad // target_chunk_size, target_chunk_size, 3))
+    _, outs = jax.lax.scan(lambda carry, x: (carry, eval_chunk(x)), None, target_chunks)
+    shape = value_shape[:target_axis] + (ntrg_pad,) + value_shape[target_axis:]
+    out = jnp.moveaxis(outs, 0, target_axis).reshape(shape)
+    return jax.lax.slice_in_dim(out, 0, ntrg, axis=target_axis)
 
 
 def field_period_target_coords(X_quad, trg_nt: int, trg_np: int, nfp: int):
@@ -137,7 +182,6 @@ def laplace_fxd_u_eval(
         raise ValueError("X_src and X_trg must be 3D coordinates in SoA layout")
 
     nsrc = X_src.shape[1]
-    ntrg = X_trg.shape[1]
     if area_elem.shape[0] != nsrc:
         raise ValueError("density/area_elem must match source grid size")
 
@@ -166,61 +210,11 @@ def laplace_fxd_u_eval(
             return jnp.einsum("tsj,ks->ktj", g, wc)
         return jnp.sum(laplace_fxd_u(dx, wc), axis=1)
 
-    if chunk_size is None or chunk_size <= 0:
-        if target_chunk_size is None or target_chunk_size <= 0:
-            dx = Xt[:, None, :] - Xs[None, :, :]
-            out = _tile_sum(dx, weights)
-            return jnp.transpose(out, (0, 2, 1)) if multi else jnp.transpose(out, (1, 0))
-        chunk_size = 0
-
-    # Pad sources to chunk size
-    Xs, pad_src = _pad_to_multiple(Xs, 0, chunk_size if chunk_size > 0 else 1)
-    if pad_src:
-        weights = jnp.pad(weights, ((0, 0), (0, pad_src)) if multi else (0, pad_src))
-    nsrc_pad = Xs.shape[0]
-    n_chunks = 1 if chunk_size <= 0 else nsrc_pad // chunk_size
-    c_len = nsrc_pad if chunk_size <= 0 else chunk_size
-    X_chunks = Xs.reshape((n_chunks, c_len, 3))
-    w_chunks = (
-        weights.reshape((k_ch, n_chunks, c_len)).transpose(1, 0, 2)
-        if multi
-        else weights.reshape((n_chunks, c_len))
+    out = _regular_block_reduce(
+        Xs, Xt, (weights,), _tile_sum, (k_ch, 3) if multi else (3,),
+        chunk_size, target_chunk_size, source_axis=int(multi), target_axis=int(multi),
     )
-
-    if target_chunk_size is None or target_chunk_size <= 0:
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, wc = xs
-            dx = Xt[:, None, :] - Xc[None, :, :]
-            return acc + _tile_sum(dx, wc), None
-
-        init = jnp.zeros((k_ch, ntrg, 3) if multi else (ntrg, 3), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, w_chunks))
-        return jnp.transpose(out, (0, 2, 1)) if multi else jnp.transpose(out, (1, 0))
-
-    # Target blocking
-    Xt, _ = _pad_to_multiple(Xt, 0, target_chunk_size)
-    ntrg_pad = Xt.shape[0]
-    n_tchunks = ntrg_pad // target_chunk_size
-    Xt_chunks = Xt.reshape((n_tchunks, target_chunk_size, 3))
-
-    def eval_chunk(Xt_chunk):
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, wc = xs
-            dx = Xt_chunk[:, None, :] - Xc[None, :, :]
-            return acc + _tile_sum(dx, wc), None
-
-        init = jnp.zeros((k_ch, target_chunk_size, 3) if multi else (target_chunk_size, 3), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, w_chunks))
-        return out
-
-    _, outs = jax.lax.scan(lambda c, x: (c, eval_chunk(x)), None, Xt_chunks)
-    if multi:
-        out = jnp.transpose(outs, (1, 0, 2, 3)).reshape((k_ch, ntrg_pad, 3))[:, :ntrg, :]
-        return jnp.transpose(out, (0, 2, 1))
-    out = outs.reshape((ntrg_pad, 3))[:ntrg]
-    return jnp.transpose(out, (1, 0))
+    return jnp.swapaxes(out, -2, -1)
 
 
 def laplace_fxd2_u_eval(
@@ -250,63 +244,11 @@ def laplace_fxd2_u_eval(
     Xs = jnp.transpose(X_src, (1, 0))
     Xt = jnp.transpose(X_trg, (1, 0))
 
-    if chunk_size is None or chunk_size <= 0:
-        if target_chunk_size is None or target_chunk_size <= 0:
-            dx = Xt[:, None, :] - Xs[None, :, :]
-            contrib = laplace_fxd2_u(dx, weights)
-            out = jnp.sum(contrib, axis=1)
-            out = out.reshape((ntrg, 9))
-            return jnp.transpose(out, (1, 0))
-        chunk_size = 0
+    def _tile_sum(dx, wc):
+        return jnp.sum(laplace_fxd2_u(dx, wc), axis=1)
 
-    Xs, pad_src = _pad_to_multiple(Xs, 0, chunk_size if chunk_size > 0 else 1)
-    if pad_src:
-        weights = jnp.pad(weights, (0, pad_src))
-    nsrc_pad = Xs.shape[0]
-    n_chunks = 1 if chunk_size <= 0 else nsrc_pad // chunk_size
-    if chunk_size <= 0:
-        X_chunks = Xs.reshape((1, nsrc_pad, 3))
-        W_chunks = weights.reshape((1, nsrc_pad))
-    else:
-        X_chunks = Xs.reshape((n_chunks, chunk_size, 3))
-        W_chunks = weights.reshape((n_chunks, chunk_size))
-
-    if target_chunk_size is None or target_chunk_size <= 0:
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, Wc = xs
-            dx = Xt[:, None, :] - Xc[None, :, :]
-            contrib = laplace_fxd2_u(dx, Wc)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
-
-        init = jnp.zeros((ntrg, 3, 3), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, W_chunks))
-        out = out.reshape((ntrg, 9))
-        return jnp.transpose(out, (1, 0))
-
-    Xt, pad_trg = _pad_to_multiple(Xt, 0, target_chunk_size)
-    ntrg_pad = Xt.shape[0]
-    n_tchunks = ntrg_pad // target_chunk_size
-    Xt_chunks = Xt.reshape((n_tchunks, target_chunk_size, 3))
-
-    def eval_chunk(Xt_chunk):
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, Wc = xs
-            dx = Xt_chunk[:, None, :] - Xc[None, :, :]
-            contrib = laplace_fxd2_u(dx, Wc)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
-
-        init = jnp.zeros((target_chunk_size, 3, 3), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, W_chunks))
-        out = out.reshape((target_chunk_size, 9))
-        return out
-
-    _, outs = jax.lax.scan(lambda c, x: (c, eval_chunk(x)), None, Xt_chunks)
-    out = outs.reshape((ntrg_pad, 9))[:ntrg]
-    return jnp.transpose(out, (1, 0))
+    out = _regular_block_reduce(Xs, Xt, (weights,), _tile_sum, (3, 3), chunk_size, target_chunk_size)
+    return out.reshape((ntrg, 9)).T
 
 
 def laplace_fxd2_u_eval_vec(
@@ -381,71 +323,18 @@ def biotsavart_fx_u_eval(
         raise ValueError("X_src, X_trg, density_vec must be 3D in SoA layout")
 
     nsrc = X_src.shape[1]
-    ntrg = X_trg.shape[1]
     if area_elem.shape[0] != nsrc:
         raise ValueError("area_elem must match source grid size")
 
-    weights = density_vec * area_elem[None, :]
-    Xs = jnp.transpose(X_src, (1, 0))  # (nsrc, 3)
-    Xt = jnp.transpose(X_trg, (1, 0))  # (ntrg, 3)
+    weights = (density_vec * area_elem[None, :]).T
+    Xs = X_src.T
+    Xt = X_trg.T
 
-    if chunk_size is None or chunk_size <= 0:
-        if target_chunk_size is None or target_chunk_size <= 0:
-            dx = Xt[:, None, :] - Xs[None, :, :]
-            fvec = jnp.transpose(weights, (1, 0))[None, :, :]
-            contrib = biotsavart_fx_u(dx, fvec)
-            out = jnp.sum(contrib, axis=1)
-            return jnp.transpose(out, (1, 0))
-        chunk_size = 0
+    def _tile_sum(dx, wc):
+        return jnp.sum(biotsavart_fx_u(dx, wc[None, :, :]), axis=1)
 
-    Xs, pad_src = _pad_to_multiple(Xs, 0, chunk_size if chunk_size > 0 else 1)
-    if pad_src:
-        weights = jnp.pad(weights, ((0, 0), (0, pad_src)))
-    nsrc_pad = Xs.shape[0]
-    n_chunks = 1 if chunk_size <= 0 else nsrc_pad // chunk_size
-    if chunk_size <= 0:
-        X_chunks = Xs.reshape((1, nsrc_pad, 3))
-        W_chunks = weights.reshape((3, 1, nsrc_pad)).transpose(1, 2, 0)
-    else:
-        X_chunks = Xs.reshape((n_chunks, chunk_size, 3))
-        W_chunks = weights.reshape((3, n_chunks, chunk_size)).transpose(1, 2, 0)
-
-    if target_chunk_size is None or target_chunk_size <= 0:
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, Wc = xs
-            dx = Xt[:, None, :] - Xc[None, :, :]
-            fvec = Wc[None, :, :]
-            contrib = biotsavart_fx_u(dx, fvec)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
-
-        init = jnp.zeros((ntrg, 3), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, W_chunks))
-        return jnp.transpose(out, (1, 0))
-
-    Xt, pad_trg = _pad_to_multiple(Xt, 0, target_chunk_size)
-    ntrg_pad = Xt.shape[0]
-    n_tchunks = ntrg_pad // target_chunk_size
-    Xt_chunks = Xt.reshape((n_tchunks, target_chunk_size, 3))
-
-    def eval_chunk(Xt_chunk):
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, Wc = xs
-            dx = Xt_chunk[:, None, :] - Xc[None, :, :]
-            fvec = Wc[None, :, :]
-            contrib = biotsavart_fx_u(dx, fvec)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
-
-        init = jnp.zeros((target_chunk_size, 3), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, W_chunks))
-        return out
-
-    _, outs = jax.lax.scan(lambda c, x: (c, eval_chunk(x)), None, Xt_chunks)
-    out = outs.reshape((ntrg_pad, 3))[:ntrg]
-    return jnp.transpose(out, (1, 0))
+    out = _regular_block_reduce(Xs, Xt, (weights,), _tile_sum, (3,), chunk_size, target_chunk_size)
+    return out.T
 
 
 def biotsavart_fxd_u_eval(
@@ -471,71 +360,18 @@ def biotsavart_fxd_u_eval(
         raise ValueError("X_src, X_trg, density_vec must be 3D in SoA layout")
 
     nsrc = X_src.shape[1]
-    ntrg = X_trg.shape[1]
     if area_elem.shape[0] != nsrc:
         raise ValueError("area_elem must match source grid size")
 
-    weights = density_vec * area_elem[None, :]
-    Xs = jnp.transpose(X_src, (1, 0))  # (nsrc, 3)
-    Xt = jnp.transpose(X_trg, (1, 0))  # (ntrg, 3)
+    weights = (density_vec * area_elem[None, :]).T
+    Xs = X_src.T
+    Xt = X_trg.T
 
-    if chunk_size is None or chunk_size <= 0:
-        if target_chunk_size is None or target_chunk_size <= 0:
-            dx = Xt[:, None, :] - Xs[None, :, :]
-            fvec = jnp.transpose(weights, (1, 0))[None, :, :]
-            contrib = biotsavart_fxd_u(dx, fvec)
-            out = jnp.sum(contrib, axis=1)
-            return jnp.transpose(out, (1, 2, 0))
-        chunk_size = 0
+    def _tile_sum(dx, wc):
+        return jnp.sum(biotsavart_fxd_u(dx, wc[None, :, :]), axis=1)
 
-    Xs, pad_src = _pad_to_multiple(Xs, 0, chunk_size if chunk_size > 0 else 1)
-    if pad_src:
-        weights = jnp.pad(weights, ((0, 0), (0, pad_src)))
-    nsrc_pad = Xs.shape[0]
-    n_chunks = 1 if chunk_size <= 0 else nsrc_pad // chunk_size
-    if chunk_size <= 0:
-        X_chunks = Xs.reshape((1, nsrc_pad, 3))
-        W_chunks = weights.reshape((3, 1, nsrc_pad)).transpose(1, 2, 0)
-    else:
-        X_chunks = Xs.reshape((n_chunks, chunk_size, 3))
-        W_chunks = weights.reshape((3, n_chunks, chunk_size)).transpose(1, 2, 0)
-
-    if target_chunk_size is None or target_chunk_size <= 0:
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, Wc = xs
-            dx = Xt[:, None, :] - Xc[None, :, :]
-            fvec = Wc[None, :, :]
-            contrib = biotsavart_fxd_u(dx, fvec)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
-
-        init = jnp.zeros((ntrg, 3, 3), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, W_chunks))
-        return jnp.transpose(out, (1, 2, 0))
-
-    Xt, pad_trg = _pad_to_multiple(Xt, 0, target_chunk_size)
-    ntrg_pad = Xt.shape[0]
-    n_tchunks = ntrg_pad // target_chunk_size
-    Xt_chunks = Xt.reshape((n_tchunks, target_chunk_size, 3))
-
-    def eval_chunk(Xt_chunk):
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, Wc = xs
-            dx = Xt_chunk[:, None, :] - Xc[None, :, :]
-            fvec = Wc[None, :, :]
-            contrib = biotsavart_fxd_u(dx, fvec)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
-
-        init = jnp.zeros((target_chunk_size, 3, 3), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, W_chunks))
-        return out
-
-    _, outs = jax.lax.scan(lambda c, x: (c, eval_chunk(x)), None, Xt_chunks)
-    out = outs.reshape((ntrg_pad, 3, 3))[:ntrg]
-    return jnp.transpose(out, (1, 2, 0))
+    out = _regular_block_reduce(Xs, Xt, (weights,), _tile_sum, (3, 3), chunk_size, target_chunk_size)
+    return out.transpose(1, 2, 0)
 
 
 def laplace_dx_u_eval(
@@ -568,65 +404,10 @@ def laplace_dx_u_eval(
     Ns = jnp.transpose(n_src, (1, 0))
     Xt = jnp.transpose(X_trg, (1, 0))
 
-    if chunk_size is None or chunk_size <= 0:
-        if target_chunk_size is None or target_chunk_size <= 0:
-            dx = Xt[:, None, :] - Xs[None, :, :]
-            n = Ns[None, :, :]
-            contrib = laplace_dx_u(dx, n, weights)
-            out = jnp.sum(contrib, axis=1)
-            return out.reshape((1, ntrg))
-        chunk_size = 0
+    def _tile_sum(dx, nc, wc):
+        return jnp.sum(laplace_dx_u(dx, nc[None, :, :], wc), axis=1)
 
-    Xs, pad_src = _pad_to_multiple(Xs, 0, chunk_size if chunk_size > 0 else 1)
-    if pad_src:
-        Ns = jnp.pad(Ns, ((0, pad_src), (0, 0)))
-        weights = jnp.pad(weights, (0, pad_src))
-    nsrc_pad = Xs.shape[0]
-    n_chunks = 1 if chunk_size <= 0 else nsrc_pad // chunk_size
-    if chunk_size <= 0:
-        X_chunks = Xs.reshape((1, nsrc_pad, 3))
-        N_chunks = Ns.reshape((1, nsrc_pad, 3))
-        W_chunks = weights.reshape((1, nsrc_pad))
-    else:
-        X_chunks = Xs.reshape((n_chunks, chunk_size, 3))
-        N_chunks = Ns.reshape((n_chunks, chunk_size, 3))
-        W_chunks = weights.reshape((n_chunks, chunk_size))
-
-    if target_chunk_size is None or target_chunk_size <= 0:
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, Nc, Wc = xs
-            dx = Xt[:, None, :] - Xc[None, :, :]
-            n = Nc[None, :, :]
-            contrib = laplace_dx_u(dx, n, Wc)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
-
-        init = jnp.zeros((ntrg,), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, N_chunks, W_chunks))
-        return out.reshape((1, ntrg))
-
-    Xt, pad_trg = _pad_to_multiple(Xt, 0, target_chunk_size)
-    ntrg_pad = Xt.shape[0]
-    n_tchunks = ntrg_pad // target_chunk_size
-    Xt_chunks = Xt.reshape((n_tchunks, target_chunk_size, 3))
-
-    def eval_chunk(Xt_chunk):
-        @partial(jax.checkpoint, prevent_cse=False)
-        def scan_fn(acc, xs):
-            Xc, Nc, Wc = xs
-            dx = Xt_chunk[:, None, :] - Xc[None, :, :]
-            n = Nc[None, :, :]
-            contrib = laplace_dx_u(dx, n, Wc)
-            acc = acc + jnp.sum(contrib, axis=1)
-            return acc, None
-
-        init = jnp.zeros((target_chunk_size,), dtype=Xs.dtype)
-        out, _ = jax.lax.scan(scan_fn, init, (X_chunks, N_chunks, W_chunks))
-        return out
-
-    _, outs = jax.lax.scan(lambda c, x: (c, eval_chunk(x)), None, Xt_chunks)
-    out = outs.reshape((ntrg_pad,))[:ntrg]
+    out = _regular_block_reduce(Xs, Xt, (Ns, weights), _tile_sum, (), chunk_size, target_chunk_size)
     return out.reshape((1, ntrg))
 
 

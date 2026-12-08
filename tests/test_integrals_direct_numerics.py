@@ -170,9 +170,9 @@ def test_direct_integral_evaluators_match_explicit_kernel_sums(eval_fn, manual_f
     expected_value, expected_jvp = jax.jvp(manual_fn, tuple(call_args), directions)
     _, expected_pullback = jax.vjp(manual_fn, *call_args)
     expected_vjp = expected_pullback(cotangent)
-    for target_chunk in (None, 2):
+    for source_chunk, target_chunk in ((4, None), (4, 2), (3, 5)):
         def blocked(*xs):
-            return eval_fn(*xs, chunk_size=4, target_chunk_size=target_chunk)
+            return eval_fn(*xs, chunk_size=source_chunk, target_chunk_size=target_chunk)
 
         value, tangent = jax.jit(lambda *xs: jax.jvp(blocked, xs, directions))(*call_args)
         _, pullback = jax.vjp(blocked, *call_args)
@@ -188,6 +188,38 @@ def test_direct_integral_evaluators_match_explicit_kernel_sums(eval_fn, manual_f
     finite_difference = jnp.vdot(cotangent, (plus-minus)/(2*h))
     np.testing.assert_allclose(jnp.vdot(cotangent, expected_jvp), finite_difference,
                                rtol=2e-7, atol=2e-8)
+
+
+def test_float32_multichannel_gradient_matches_source_order_and_layout():
+    rng = np.random.default_rng(618)
+    nsrc, ntrg, width = 258, 64, 64
+    source = jnp.asarray(rng.standard_normal((3, nsrc)), dtype=jnp.float32)
+    target = jnp.asarray(rng.standard_normal((3, ntrg)), dtype=jnp.float32)
+    target = target.at[:, 0].set(source[:, nsrc // 2])
+    density = jnp.asarray(rng.standard_normal((2, nsrc)), dtype=jnp.float32)
+    area = jnp.asarray(rng.uniform(0.5, 1.5, nsrc), dtype=jnp.float32)
+    pad = (-nsrc) % width
+
+    @jax.jit
+    def explicit_chunks(xs, xt, dens, area_elem):
+        xyz = jnp.pad(xs.T, ((0, pad), (0, 0))).reshape(-1, width, 3)
+        weights = jnp.pad(dens * area_elem[None], ((0, 0), (0, pad)))
+        weights = weights.reshape(2, -1, width).transpose(1, 0, 2)
+
+        def step(acc, source_block):
+            positions, wc = source_block
+            dx = xt.T[:, None, :] - positions[None, :, :]
+            kernel = laplace_fxd_u(dx, jnp.ones(width, dtype=xs.dtype))
+            return acc + jnp.einsum("tsj,ks->ktj", kernel, wc), None
+
+        total, _ = jax.lax.scan(step, jnp.zeros((2, ntrg, 3), xs.dtype), (xyz, weights))
+        return total.transpose(0, 2, 1)
+
+    blocked = jax.jit(lambda xs, xt, d, a: laplace_fxd_u_eval(xs, xt, d, a, chunk_size=width))
+    np.testing.assert_allclose(
+        blocked(source, target, density, area), explicit_chunks(source, target, density, area),
+        rtol=5e-6, atol=5e-6,
+    )
 
 
 def test_direct_integral_evaluators_restore_target_grid_shape():
