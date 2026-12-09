@@ -1,0 +1,51 @@
+name: Nightly Python matrix
+
+# The pull-request workflow runs one Python version on the self-hosted Mac. The
+# full range runs here every night, on GitHub-hosted runners that take no Mac
+# time. A failure fails this workflow, which stays visible as a red run on the
+# default branch in the Actions tab.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: false
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/venv
+      - name: Install dependencies
+        run: |
+          uv pip install -e . pytest h5py
+      - name: Run tests
+        env:
+          JAX_ENABLE_X64: "1"
+          JAX_PLATFORMS: cpu
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          python -m pytest -q -m "not large and not reference"
