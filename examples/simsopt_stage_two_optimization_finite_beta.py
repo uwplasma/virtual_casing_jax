@@ -15,18 +15,6 @@ The objective is given by
 
 import os
 from pathlib import Path
-import jax
-
-jax.config.update("jax_enable_x64", True)
-
-import numpy as np
-from scipy.optimize import minimize
-from simsopt.field import BiotSavart, Current, coils_via_symmetries
-from simsopt.geo import CurveLength, curves_to_vtk, create_equally_spaced_curves, SurfaceRZFourier
-from simsopt.mhd import Vmec
-from simsopt.objectives import QuadraticPenalty, SquaredFlux
-from simsopt.util import in_github_actions
-from virtual_casing_jax import VirtualCasing
 
 # Number of unique coil shapes, i.e. the number of coils per half field period:
 # (Since the configuration has nfp = 5 and stellarator symmetry, multiply ncoils by 5 * 2 to get the total number of coils.)
@@ -44,13 +32,12 @@ order = 6
 # Weight on the curve length penalties in the objective function:
 LENGTH_PENALTY = 1e0
 
-# Number of iterations to perform:
-MAXITER = 50 if in_github_actions else 500
+# Iteration limits for local runs and CI.
+MAXITER = 500
+MAXITER_CI = 50
 
 # File for the desired boundary magnetic surface (bundled with this repo):
-TEST_DIR = (Path(__file__).parent / ".." / "tests" / "test_files").resolve()
 filename = 'wout_W7-X_without_coil_ripple_beta0p05_d23p4_tm_reference.nc'
-vmec_file = TEST_DIR / filename
 
 # Resolution on the plasma boundary surface:
 # nphi is the number of grid points in 1/2 a field period.
@@ -67,6 +54,22 @@ vc_src_nphi = 80
 # End of input parameters.
 #######################################################
 
+TEST_DIR = (Path(__file__).parent / ".." / "tests" / "test_files").resolve()
+vmec_file = TEST_DIR / filename
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import numpy as np
+from scipy.optimize import minimize
+from simsopt.field import BiotSavart, Current, coils_via_symmetries
+from simsopt.geo import CurveLength, curves_to_vtk, create_equally_spaced_curves, SurfaceRZFourier
+from simsopt.mhd import Vmec
+from simsopt.objectives import QuadraticPenalty, SquaredFlux
+from simsopt.util import in_github_actions
+from virtual_casing_jax import VirtualCasing
+
 # Directory for output
 out_dir = Path("output")
 out_dir.mkdir(parents=True, exist_ok=True)
@@ -78,15 +81,13 @@ out_dir.mkdir(parents=True, exist_ok=True)
 # the results.
 head, tail = os.path.split(vmec_file)
 vc_filename = os.path.join(head, tail.replace('wout', 'vcasing'))
-print('virtual casing data file:', vc_filename, flush=True)
 if os.path.isfile(vc_filename):
-    print('Loading saved virtual casing result', flush=True)
+    print(f"Loading virtual casing result from {vc_filename}")
     vc = VirtualCasing.load(vc_filename)
 else:
     # Virtual casing must not have been run yet.
-    print(f"Evaluating virtual casing on {jax.default_backend()}", flush=True)
+    print(f"Evaluating virtual casing on {jax.default_backend()}")
     vc = VirtualCasing.from_vmec(vmec_file, src_nphi=vc_src_nphi, trgt_nphi=nphi, trgt_ntheta=ntheta)
-    print("Virtual casing complete", flush=True)
 
 # Initialize the boundary magnetic surface:
 s = SurfaceRZFourier.from_wout(vmec_file, range="half period", nphi=nphi, ntheta=ntheta)
@@ -142,15 +143,11 @@ def fun(dofs):
     cl_string = ", ".join([f"{J.J():.1f}" for J in Jls])
     outstr += f", Len=sum([{cl_string}])={sum(J.J() for J in Jls):.1f}"
     outstr += f", ║∇J║={np.linalg.norm(grad):.1e}"
-    print(outstr, flush=True)
+    print(outstr)
     return 1e-4*J, 1e-4*grad
 
 
-print("""
-################################################################################
-### Perform a Taylor test ######################################################
-################################################################################
-""", flush=True)
+print("Running the Taylor test")
 f = fun
 dofs = JF.x
 np.random.seed(1)
@@ -160,14 +157,11 @@ dJh = sum(dJ0 * h)
 for eps in [1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7]:
     J1, _ = f(dofs + eps*h)
     J2, _ = f(dofs - eps*h)
-    print("err", (J1-J2)/(2*eps) - dJh, flush=True)
+    print("err", (J1-J2)/(2*eps) - dJh)
 
-print("""
-################################################################################
-### Run the optimisation #######################################################
-################################################################################
-""", flush=True)
-res = minimize(fun, dofs, jac=True, method='L-BFGS-B', options={'maxiter': MAXITER, 'maxcor': 300, 'ftol': 1e-20, 'gtol': 1e-20}, tol=1e-20)
+print("Running the coil optimisation")
+maxiter = MAXITER_CI if in_github_actions else MAXITER
+res = minimize(fun, dofs, jac=True, method='L-BFGS-B', options={'maxiter': maxiter, 'maxcor': 300, 'ftol': 1e-20, 'gtol': 1e-20}, tol=1e-20)
 dofs = res.x
 curves_to_vtk(curves, out_dir / "curves_opt")
 Bbs = bs.B().reshape((nphi, ntheta, 3))

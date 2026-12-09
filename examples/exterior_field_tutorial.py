@@ -8,15 +8,21 @@ distance from the surface.
     python examples/exterior_field_tutorial.py
 """
 
+NFP = 3
+NPHI = 64
+NTHETA = 96
+DIGITS = 8
+R0, A, DELTA = 1.0, 0.30, 0.08
+
 import jax
-import jax.numpy as jnp
-import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
+import jax.numpy as jnp
+import numpy as np
+
 from virtual_casing_jax import ExteriorFieldConfig, VirtualCasingExteriorField, VmecSurfaceFieldData
 
-NFP, NPHI, NTHETA, R0, A, DELTA = 3, 64, 96, 1.0, 0.30, 0.08
 Z_MOMENT = jnp.array([0.0, 0.0, 1.0e3])
 ANGLES = 2 * jnp.pi * jnp.arange(NFP) / NFP
 INSIDE = jnp.stack([R0 * jnp.cos(ANGLES), R0 * jnp.sin(ANGLES), 0 * ANGLES], axis=1)  # one dipole per period
@@ -45,21 +51,21 @@ def surface():
         theta=theta, phi=phi, nfp=NFP, stellsym=False, signgs=1)
 
 
-field = VirtualCasingExteriorField(surface(), ExteriorFieldConfig(digits=8))
+field = VirtualCasingExteriorField(surface(), ExteriorFieldConfig(digits=DIGITS))
 
 # targets on both sides of the surface at phi = 0, down to a micrometre from it
 out = jnp.array([[R0 + (A + DELTA) + d, 0.0, 0.0] for d in (1.0, 0.1, 1e-3, 1e-6)])
 inn = jnp.array([[R0 + (A + DELTA) - d, 0.0, 0.0] for d in (0.3, 0.1, 1e-3, 1e-6)])
+print(f"Evaluating the exterior field on {jax.default_backend()}")
 for name, points, truth in (("outside", out, dipole(out, INSIDE)), ("inside", inn, -dipole(inn, OUTSIDE))):
-    print(f"Compiling and evaluating the exterior field on {jax.default_backend()}", flush=True)
     B, estimate = field.B_plasma_xyz(points, return_estimate=True)
     error = jnp.max(jnp.abs(B - truth), axis=1) / jnp.max(jnp.abs(truth))
-    print(f"{name}: error {np.asarray(error)}  estimate {np.asarray(estimate)}", flush=True)
+    print(f"{name}: error {np.asarray(error)}  estimate {np.asarray(estimate)}")
     assert float(error.max()) < 1e-6 and bool(jnp.all(estimate >= 0))
 
 # derivative jets up to order 3 from the same call; the graded rule is used where the closed forms are not accurate
 (B, gradB, hessB, thirdB), estimate = field.B_and_derivatives_accurate_xyz(out, order=3, tol=1e-8)
-print("jet shapes:", B.shape, gradB.shape, hessB.shape, thirdB.shape, flush=True)
+print("jet shapes:", B.shape, gradB.shape, hessB.shape, thirdB.shape)
 np.testing.assert_allclose(gradB, jax.vmap(jax.jacfwd(lambda x: dipole(x, INSIDE)))(out), atol=1e-6 * float(jnp.abs(gradB).max()))
 
 # reverse-mode gradients through the targets (the boundary data are differentiable too)
@@ -67,5 +73,5 @@ loss = lambda p: jnp.sum(field.B_plasma_xyz(p) ** 2)
 g = jax.grad(loss)(out)
 step = 1e-6 * jnp.ones_like(out)
 fd = (loss(out + step) - loss(out - step)) / (2e-6)
-print("directional derivative: jax.grad", float(jnp.sum(g)), "finite differences", float(fd), flush=True)
+print("directional derivative: jax.grad", float(jnp.sum(g)), "finite differences", float(fd))
 assert abs(float(jnp.sum(g)) - float(fd)) < 1e-5 * abs(float(fd))

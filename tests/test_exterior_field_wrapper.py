@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import jax
@@ -47,6 +51,48 @@ def _surface_data(nfp=1):
         signgs=1,
         source_convention="unit-test-wrapper",
     )
+
+
+@pytest.mark.parametrize("x64,dtype,actual_dtype,expects_warning", [
+    ("0", "float64", "float32", True),
+    ("0", "float32", "float32", True),
+    ("1", "float64", "float64", False),
+    ("1", "float32", "float32", True),
+])
+def test_exterior_field_precision_in_fresh_jax_process(x64, dtype, actual_dtype, expects_warning):
+    probe = r"""
+import runpy
+import sys
+import warnings
+
+from virtual_casing_jax import ExteriorFieldConfig, VirtualCasingExteriorField
+
+path, x64, dtype, actual_dtype, expects_warning = sys.argv[1:]
+surface = runpy.run_path(path)["_surface_data"]()
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    for digits in (5, 6, 8):
+        field = VirtualCasingExteriorField(surface, ExteriorFieldConfig(digits=digits, dtype=dtype))
+        assert all(str(array.dtype) == actual_dtype for array in (
+            field.gamma, field.B_total, field.normal, field.area_vector, field._vc.surface_coord,
+        ))
+        expected_count = int(expects_warning == "True" and digits > 5)
+        assert len(caught) == expected_count, caught
+        if expected_count:
+            assert caught[0].category is RuntimeWarning
+            message = str(caught[0].message)
+            assert "float32 precision" in message
+            assert "Use float64" in message
+            assert ("JAX_ENABLE_X64=1" in message) == (x64 == "0")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(Path(__file__).resolve()), x64, dtype, actual_dtype, str(expects_warning)],
+        env={**os.environ, "JAX_ENABLE_X64": x64},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 class _RecordingVC:
