@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import warnings
+
 import jax
 import jax.numpy as jnp
 
@@ -16,12 +17,12 @@ def warn_if_x64_needed(digits: int, dtype) -> None:
         not _precision_warning_emitted
         and int(digits) > 5
         and jnp.dtype(dtype) == jnp.dtype(jnp.float32)
-        and not jax.config.x64_enabled
     ):
+        remedy = "Use float64 inputs and select float64 in the configuration when a dtype is specified."
+        if not jax.config.x64_enabled:
+            remedy = "Set JAX_ENABLE_X64=1 before importing JAX. " + remedy
         warnings.warn(
-            "digits > 5 requested while JAX x64 is disabled; float32 may not "
-            "provide the requested virtual-casing accuracy. Set "
-            "JAX_ENABLE_X64=1 before importing JAX for high-accuracy work.",
+            "The requested virtual-casing accuracy (digits > 5) may exceed float32 precision. " + remedy,
             RuntimeWarning,
             stacklevel=3,
         )

@@ -7,22 +7,20 @@ It uses an analytic reference field based on elliptic integrals.
 """
 from __future__ import annotations
 
-import jax
-import numpy as np
-
-try:
-    from scipy.special import ellipk, ellipe
-except Exception as exc:  # pragma: no cover
-    raise RuntimeError("This example requires scipy (scipy.special.ellipk/ellipe).") from exc
-
-from virtual_casing_jax.virtual_casing import VirtualCasingJAX
-
-jax.config.update("jax_enable_x64", True)
-
 NFP = 4
 DIGITS = (3, 6, 9)
 HALF_PERIODS = (True, False)
 EXPECTED_ERRORS = (2e-4, 2e-8, 1e-9)
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import numpy as np
+
+from scipy.special import ellipe, ellipk
+
+from virtual_casing_jax.virtual_casing import VirtualCasingJAX
 
 
 def rotating_ellipse_gamma(nfp: int, half_period: bool, nphi: int, ntheta: int) -> np.ndarray:
@@ -98,7 +96,7 @@ def reference_B(nfp: int, half_period: bool, nphi: int, ntheta: int):
 
 for digits, expected_error in zip(DIGITS, EXPECTED_ERRORS, strict=True):
     for half_period in HALF_PERIODS:
-        print(f"Preparing digits={digits} half_period={half_period} on {jax.default_backend()}", flush=True)
+        print(f"Preparing digits={digits} half_period={half_period} on {jax.default_backend()}")
         nphi_factor = 1 if half_period else 2
         nphi = nphi_factor * 10
         ntheta = 20
@@ -128,7 +126,6 @@ for digits, expected_error in zip(DIGITS, EXPECTED_ERRORS, strict=True):
             trg_ntheta,
         )
 
-        print("Computing the field (first call compiles)", flush=True)
         Bext = vc.compute_external_B(B_total_src)
         B_err = np.asarray(Bext) - np.transpose(Bext_trg, (2, 0, 1))
         max_val = np.abs(B_total_src).max()
@@ -137,5 +134,4 @@ for digits, expected_error in zip(DIGITS, EXPECTED_ERRORS, strict=True):
             f"digits={digits:2d} half_period={half_period} "
             f"max_rel_err={max_rel_err:.3e} "
             f"(target < {expected_error:.1e})",
-            flush=True,
         )

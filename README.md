@@ -93,6 +93,11 @@ python -m pip install -e .
 
 ## Basic Usage
 
+For requests above five digits, enable JAX x64 before importing JAX and use
+float64 arrays. For example, launch your Python script with
+`JAX_ENABLE_X64=1 python your_script.py`. The SIMSOPT wrapper requests six
+digits by default.
+
 The SIMSOPT-compatible wrapper can be used as a drop-in virtual-casing
 calculation when SIMSOPT is installed:
 
@@ -150,7 +155,7 @@ Performance features:
   reverse-mode memory is bounded by a chunk.
 - Optional target-scan mode to reduce GradB peak memory (`scan_targets`).
 - Mixed-precision POU/patch tables with float64 outputs.
-- Bundled Quas3/LHD/W7X geometry assets (converted from SCTL .mat).
+- Bundled geometry assets `Quas3.npz`, `LHD.npz` and `W7X.npz` (converted from SCTL .mat).
 
 SIMSOPT compatibility:
 The package ships a SIMSOPT-compatible ``VirtualCasing`` class that
@@ -217,8 +222,8 @@ VMEC Exterior Fields
 `virtual_casing_jax` can wrap VMEC boundary data as an EXTENDER-like exterior
 field. The current downstream integration is
 [VMEX](https://github.com/uwplasma/vmex), whose
-`vmex.core.freeboundary_diff` module builds `VmecSurfaceFieldData` from a
-`wout` file or VMEX state:
+`vmex.core.virtual_casing` module builds `VmecSurfaceFieldData` from a
+`wout` file or VMEX state. Run this eight-digit example with `JAX_ENABLE_X64=1`.
 
 ```python
 from vmex import read_wout

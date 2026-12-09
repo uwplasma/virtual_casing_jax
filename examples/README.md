@@ -4,6 +4,9 @@ This folder mirrors the pedagogic cases from the original
 `virtual-casing` test suite. Each script is runnable as a standalone
 example (use `PYTHONPATH=.` from the repo root).
 
+Edit the input values near the top of each script. The examples enable JAX x64
+for their accuracy targets.
+
 Examples:
 - `exterior_field_tutorial.py`: exterior field of a three-period stellarator-like surface against
   closed-form dipole fields: values, error estimate, derivative jets and `jax.grad`.

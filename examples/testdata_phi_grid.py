@@ -7,21 +7,21 @@ virtual-casing test suite.
 """
 from __future__ import annotations
 
-import jax
-import numpy as np
-
-from virtual_casing_jax import SurfType, VirtualCasingTestData
-
-
-jax.config.update("jax_enable_x64", True)
-
 NFP = 5
 NPHI = 30
 NTHETA = 25
 HALF_PERIODS = (True, False)
 
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import numpy as np
+
+from virtual_casing_jax import SurfType, VirtualCasingTestData
+
 for half_period in HALF_PERIODS:
-    print(f"Checking the phi grid on {jax.default_backend()} (half_period={half_period})", flush=True)
+    print(f"Checking the phi grid on {jax.default_backend()} (half_period={half_period})")
     X = VirtualCasingTestData.surface_coordinates(
         NFP, half_period, NPHI, NTHETA, SurfType.W7X_
     )
@@ -44,4 +44,4 @@ for half_period in HALF_PERIODS:
     theta2d, phi2d = np.meshgrid(theta1d, phi1d)
 
     np.testing.assert_allclose(phi2d, phi_from_vc, atol=1e-14)
-    print(f"phi-grid check passed (half_period={half_period})", flush=True)
+    print(f"phi-grid check passed (half_period={half_period})")
