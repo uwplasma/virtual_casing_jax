@@ -59,6 +59,22 @@ def test_dense_interpolation_matches_gather(kernel, density_shape):
         np.testing.assert_allclose(outs[mode], outs[None], rtol=0, atol=1e-10 * scale)
 
 
+def test_dense_interpolation_with_float32_patch_is_as_accurate_as_the_gather():
+    X = _surface()
+    dX = grad2d(X, X.shape[1], X.shape[2])
+    density = jnp.asarray(np.random.default_rng(4).normal(size=(4,) + X.shape[1:]))
+
+    def run(mode, patch_dtype):
+        return np.asarray(laplace_fxd_u_eval_singular(
+            X, dX, density, _NT, _NP, 1, digits=_DIG, target_chunk_size=16,
+            interp_block_size=mode, patch_dtype=patch_dtype))
+
+    reference = run(None, None)
+    gather_error = np.max(np.abs(run(None, jnp.float32) - reference))
+    dense_error = np.max(np.abs(run("dense", jnp.float32) - reference))
+    assert dense_error <= gather_error
+
+
 def test_dense_interpolation_gradient_matches_gather_and_finite_differences():
     X = _surface(_NT, _NP)
     B0 = X * 0.02 + jnp.array([0.1, -0.02, 0.05])[:, None, None]

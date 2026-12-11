@@ -949,12 +949,11 @@ def _interp_patch_any(values, precomp, interp_block_size, G2P):
     ``"dense"`` multiplies by the dense ``(Npolar, Ngrid)`` interpolation matrix.  It
     does about ten times the arithmetic of the gather, but as one matrix product per
     target chunk, where XLA CPU runs the gather and its transposed scatter-add on one
-    thread, element by element.
+    thread, element by element.  The product runs in the target dtype, so a float32
+    ``patch_dtype`` only rounds the patch values, not the interpolation weights.
     """
     if isinstance(interp_block_size, str) and interp_block_size == "dense":
-        if values.dtype != precomp.M_G2P.dtype:
-            values = values.astype(precomp.M_G2P.dtype)
-        return values @ G2P.astype(values.dtype).T
+        return values.astype(G2P.dtype) @ G2P.T
     if interp_block_size is None:
         return _interp_patch(values, precomp)
     return _interp_patch_blocked(values, precomp, interp_block_size)

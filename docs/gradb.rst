@@ -185,9 +185,9 @@ The GradB path exposes several knobs to balance speed and memory:
 - ``patch_dtype="auto"`` (or ``"float32"``) casts the patch interpolation
   weights and patch gathers inside the singular correction to float32.
   This shrinks the largest intermediate tensors and preserves output precision.
-- ``interp_block_size="auto"`` (or an integer) blocks the polar
-  interpolation in the singular correction on GPU. This reduces temporary
-  memory at the cost of additional loop overhead. On CPU ``"auto"`` selects
+- ``interp_block_size`` sets the polar interpolation in the singular
+  correction. With ``"auto"`` the GPU blocks the gather, which reduces
+  temporary memory at the cost of loop overhead, and the CPU uses
   ``"dense"``, a matrix product that avoids single-threaded gathers.
 
 These options are available on ``compute_external_gradB`` /
