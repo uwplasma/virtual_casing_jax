@@ -26,6 +26,7 @@ import jax.numpy as jnp
 from .kernels import laplace_fxd_u, laplace_fxd2_u, biotsavart_fx_u, biotsavart_fxd_u, laplace_dx_u
 from .surface_ops import upsample, resample, grad2d, surf_normal_area_elem, normal_orientation
 from .singular_quadrature import precompute_singular, select_patch_dim, INTERP_ORDER
+from .utils import active_platform
 
 def _grid_to_polar(precomp, ngrid, dtype):
     """Dense (npolar, ngrid) Lagrange interpolation from the patch grid to the polar nodes.
@@ -942,10 +943,30 @@ def _interp_patch_blocked(values, precomp, block_size: int):
     return out
 
 
+def _interp_patch_any(values, precomp, interp_block_size, G2P):
+    """Grid-to-polar interpolation of patch values, ``(dof, Ngrid) -> (dof, Npolar)``.
+
+    ``"dense"`` multiplies by the dense ``(Npolar, Ngrid)`` interpolation matrix.  It
+    does about ten times the arithmetic of the gather, but as one matrix product per
+    target chunk, where XLA CPU runs the gather and its transposed scatter-add on one
+    thread, element by element.  The product runs in the target dtype, so a float32
+    ``patch_dtype`` only rounds the patch values, not the interpolation weights.
+    """
+    if isinstance(interp_block_size, str) and interp_block_size == "dense":
+        return values.astype(G2P.dtype) @ G2P.T
+    if interp_block_size is None:
+        return _interp_patch(values, precomp)
+    return _interp_patch_blocked(values, precomp, interp_block_size)
+
+
 def _resolve_interp_block_size(interp_block_size, npolar: int, mode: str):
     if interp_block_size is None:
         return None
+    if isinstance(interp_block_size, str) and interp_block_size.lower() == "dense":
+        return "dense"
     if isinstance(interp_block_size, str) and interp_block_size.lower() == "auto":
+        if active_platform() == "cpu":
+            return "dense"
         if npolar <= 256:
             return None
         if mode == "gradb":
@@ -1060,12 +1081,8 @@ def laplace_fxd_u_eval_singular(
         MGrid = MGrid * (Ga * precomp.Gpou)[:, None]
 
         # polar interpolation
-        if interp_block_size is None:
-            P = _interp_patch(Gi, precomp)  # (3, Npolar)
-            Pg = _interp_patch(Ggs, precomp)  # (6, Npolar)
-        else:
-            P = _interp_patch_blocked(Gi, precomp, interp_block_size)
-            Pg = _interp_patch_blocked(Ggs, precomp, interp_block_size)
+        P = _interp_patch_any(Gi, precomp, interp_block_size, G2P)  # (3, Npolar)
+        Pg = _interp_patch_any(Ggs, precomp, interp_block_size, G2P)  # (6, Npolar)
         if P.dtype != TrgCoord.dtype:
             P = P.astype(TrgCoord.dtype)
         if Pg.dtype != TrgCoord.dtype:
@@ -1274,12 +1291,8 @@ def laplace_dx_u_eval_singular(
         MGrid = MGrid * (Ga * precomp.Gpou)
         MGrid = MGrid.reshape((ngrid,))
 
-        if interp_block_size is None:
-            P = _interp_patch(Gi, precomp)  # (3, Npolar)
-            Pg = _interp_patch(Ggs, precomp)  # (6, Npolar)
-        else:
-            P = _interp_patch_blocked(Gi, precomp, interp_block_size)
-            Pg = _interp_patch_blocked(Ggs, precomp, interp_block_size)
+        P = _interp_patch_any(Gi, precomp, interp_block_size, G2P)  # (3, Npolar)
+        Pg = _interp_patch_any(Ggs, precomp, interp_block_size, G2P)  # (6, Npolar)
         if P.dtype != TrgCoord.dtype:
             P = P.astype(TrgCoord.dtype)
         if Pg.dtype != TrgCoord.dtype:
@@ -1458,12 +1471,8 @@ def laplace_fxd2_u_eval_singular(
         MGrid = MGrid.reshape((ngrid, 9))
 
         # polar interpolation
-        if interp_block_size is None:
-            P = _interp_patch(Gi, precomp)  # (3, Npolar)
-            Pg = _interp_patch(Ggs, precomp)  # (6, Npolar)
-        else:
-            P = _interp_patch_blocked(Gi, precomp, interp_block_size)
-            Pg = _interp_patch_blocked(Ggs, precomp, interp_block_size)
+        P = _interp_patch_any(Gi, precomp, interp_block_size, G2P)  # (3, Npolar)
+        Pg = _interp_patch_any(Ggs, precomp, interp_block_size, G2P)  # (6, Npolar)
         if P.dtype != TrgCoord.dtype:
             P = P.astype(TrgCoord.dtype)
         if Pg.dtype != TrgCoord.dtype:
