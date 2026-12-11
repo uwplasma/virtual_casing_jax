@@ -3,6 +3,7 @@ import pytest
 import jax
 import jax.numpy as jnp
 
+from virtual_casing_jax import integrals
 from virtual_casing_jax.integrals import (
     biotsavart_fx_u_eval,
     biotsavart_fxd_u_eval,
@@ -190,8 +191,19 @@ def test_direct_integral_evaluators_match_explicit_kernel_sums(eval_fn, manual_f
                                rtol=2e-7, atol=2e-8)
 
 
-@pytest.mark.parametrize("dtype, tol", [(jnp.float32, 5e-6), (jnp.float64, 1e-12)])
-def test_multichannel_gradient_matches_source_order_and_layout(dtype, tol):
+@pytest.mark.parametrize(
+    "dtype, tol, platform",
+    [
+        pytest.param(jnp.float32, 5e-6, None, id="float32-cpu"),
+        pytest.param(jnp.float64, 1e-12, None, id="float64-cpu"),
+        pytest.param(jnp.float64, 1e-12, "gpu", id="float64-generic"),
+    ],
+)
+def test_multichannel_gradient_matches_source_order_and_layout(dtype, tol, platform, monkeypatch):
+    if platform is not None:
+        # Exercise the generic dispatch on CI's CPU without requiring CUDA.
+        monkeypatch.setattr(integrals, "active_platform", lambda: platform)
+
     rng = np.random.default_rng(618)
     nsrc, ntrg, width = 258, 64, 64
     source = jnp.asarray(rng.standard_normal((3, nsrc)), dtype=dtype)
