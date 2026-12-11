@@ -25,8 +25,11 @@ Each benchmark should write a machine-readable JSON report containing input
 paths, git commits, grid sizes, error metrics, runtime, and memory where
 available.
 
-The SIMSOPT comparison runs against the finite-beta QH VMEC/BNORM assets
-bundled under `tests/test_files` by default. It reports:
+The SIMSOPT comparison reads the finite-beta QH VMEC/BNORM fixtures from
+`tests/test_files` by default. The manual `simsopt-vc` workflow installs
+SIMSOPT and its virtual-casing backend and fetches both fixtures from a pinned
+SIMSOPT revision. If an optional dependency is missing, the wrapper writes a
+skipped JSON report and exits with status 1. The comparison reports:
 
 - relative and maximum errors between upstream `simsopt.mhd.VirtualCasing`
   and `virtual_casing_jax.VirtualCasing`;
