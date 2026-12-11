@@ -35,6 +35,18 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e .
+      - name: Install SIMSOPT and fetch reference fixtures
+        if: ${{ inputs.benchmark == 'simsopt-vc' }}
+        run: |
+          python -m pip install simsopt==1.11.1 virtual-casing==0.3.3
+          fixture_dir=tests/test_files
+          fixture_url=https://raw.githubusercontent.com/hiddenSymmetries/simsopt/ef37da4f64c476a8999c01c71d4af838f7f3e024/tests/test_files
+          case_name=20220102-01-053-003_QH_nfp4_aspect6p5_beta0p05_iteratedWithSfincs
+          mkdir -p "$fixture_dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            "$fixture_url/wout_${case_name}_reference.nc" -o "$fixture_dir/wout_${case_name}_reference.nc"
+          curl --fail --silent --show-error --location --retry 3 \
+            "$fixture_url/bnorm.$case_name" -o "$fixture_dir/bnorm.$case_name"
       - name: Run selected external benchmark
         run: |
           case "${{ inputs.benchmark }}" in

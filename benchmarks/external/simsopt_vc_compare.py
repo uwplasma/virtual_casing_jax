@@ -1,7 +1,7 @@
 """Compare virtual_casing_jax against upstream SIMSOPT virtual casing.
 
-The default case uses the SIMSOPT-derived finite-beta QH VMEC/BNORM assets
-shipped with the test suite. The benchmark reports direct SIMSOPT parity and
+The default case uses the upstream finite-beta QH VMEC/BNORM fixtures under
+tests/test_files. The benchmark reports direct SIMSOPT parity and
 the BNORM normal-field residual used by the legacy SIMSOPT validation tests.
 """
 
@@ -218,7 +218,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--skip-if-missing",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Write a skipped JSON report instead of failing when optional external dependencies are missing.",
+        help="Write a skipped JSON report and exit with status 1 if optional dependencies are missing.",
     )
     return parser.parse_args(argv)
 
@@ -235,8 +235,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.out is not None:
         _write_json(args.out, metrics)
     print(text)
-    if metrics.get("status") == "skipped":
-        return 0
     return 0 if metrics.get("passed_thresholds") else 1
 
 

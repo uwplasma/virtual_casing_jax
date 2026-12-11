@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -61,3 +62,17 @@ def test_threshold_failures_report_physics_metrics():
     assert failures[0].startswith("external_normal_relative_l2")
     assert failures[1].startswith("external_vector_relative_l2")
     assert failures[2].startswith("jax_bnorm_max_abs")
+
+
+def test_missing_dependency_writes_skipped_report_and_exits_one(monkeypatch, tmp_path):
+    def missing_dependency(args):
+        raise ModuleNotFoundError("No module named 'simsopt'")
+
+    monkeypatch.setattr(simsopt_vc_compare, "run_compare", missing_dependency)
+    report = tmp_path / "report.json"
+
+    assert simsopt_vc_compare.main(["--out", str(report)]) == 1
+    assert json.loads(report.read_text()) == {
+        "status": "skipped",
+        "reason": "missing optional dependency: No module named 'simsopt'",
+    }
