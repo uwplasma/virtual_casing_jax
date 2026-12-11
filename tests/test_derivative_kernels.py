@@ -174,7 +174,7 @@ def test_the_sheet_current_sign_is_the_one_that_reproduces_the_field(setup):
     assert np.max(np.abs(wrong - expected)) > 0.1 * np.max(np.abs(expected))
 
 
-def test_import_does_not_start_jax_backends():
+def test_import_does_not_start_jax_backends(tmp_path):
     """Importing the package leaves the JAX device setup to the caller."""
     import subprocess
     import sys
@@ -182,5 +182,7 @@ def test_import_does_not_start_jax_backends():
     code = ("import virtual_casing_jax\n"
             "from jax._src import xla_bridge\n"
             "print(xla_bridge.backends_are_initialized())\n")
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    # Run outside the checkout so the installed package is the one imported.
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                         cwd=tmp_path)
     assert out.stdout.strip().splitlines()[-1] == "False"
