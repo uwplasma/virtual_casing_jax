@@ -139,11 +139,15 @@ The heuristics can be overridden via environment variables:
 Interpolation Blocking
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``interp_block_size`` controls blocking of the polar interpolation in the
-singular correction. ``interp_block_size="auto"`` (default) uses a block
-size of 64 for ``B`` and 32 for ``GradB`` when the polar grid is large,
-reducing temporary memory. Set ``interp_block_size=None`` to restore the
-full (unblocked) interpolation.
+``interp_block_size`` controls the polar interpolation in the singular
+correction. On CPU, ``interp_block_size="auto"`` (default) selects
+``"dense"``: one product with the dense grid-to-polar matrix per target
+chunk. XLA CPU runs a gather, and the scatter-add of its reverse pass, on a
+single thread, so the dense product is faster there although it does more
+arithmetic. On GPU, ``"auto"`` keeps the gather and uses a block size of 64
+for ``B`` and 32 for ``GradB`` when the polar grid is large, reducing
+temporary memory. Set ``interp_block_size=None`` to restore the full
+(unblocked) gather, or pass ``"dense"`` or an integer to choose explicitly.
 
 Target-Scan Fusion
 ~~~~~~~~~~~~~~~~~~
