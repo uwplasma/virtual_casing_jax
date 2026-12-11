@@ -172,3 +172,15 @@ def test_the_sheet_current_sign_is_the_one_that_reproduces_the_field(setup):
     expected = np.asarray(single.B_plasma_xyz(points))
     assert np.max(np.abs(right - expected)) <= 1e-12 * np.max(np.abs(expected))
     assert np.max(np.abs(wrong - expected)) > 0.1 * np.max(np.abs(expected))
+
+
+def test_import_does_not_start_jax_backends():
+    """Importing the package leaves the JAX device setup to the caller."""
+    import subprocess
+    import sys
+
+    code = ("import virtual_casing_jax\n"
+            "from jax._src import xla_bridge\n"
+            "print(xla_bridge.backends_are_initialized())\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip().splitlines()[-1] == "False"
