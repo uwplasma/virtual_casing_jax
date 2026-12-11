@@ -49,8 +49,9 @@ _FOUR_PI = 4.0 * np.pi
 _LEVI_CIVITA = np.zeros((3, 3, 3))
 _LEVI_CIVITA[0, 1, 2] = _LEVI_CIVITA[1, 2, 0] = _LEVI_CIVITA[2, 0, 1] = 1.0
 _LEVI_CIVITA[0, 2, 1] = _LEVI_CIVITA[2, 1, 0] = _LEVI_CIVITA[1, 0, 2] = -1.0
-_LEVI_CIVITA = jnp.asarray(_LEVI_CIVITA)
-_IDENTITY = jnp.eye(3)
+# NumPy constants: building JAX arrays here would start the JAX backends at
+# import and fix the CPU device count before the caller can choose it.
+_IDENTITY = np.eye(3)
 
 
 def _pair_block(targets, sources, sheet_current, charge, order):
