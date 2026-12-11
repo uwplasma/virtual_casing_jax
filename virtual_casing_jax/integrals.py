@@ -23,7 +23,7 @@ from typing import Literal
 import jax
 import jax.numpy as jnp
 
-from .kernels import laplace_fxd_u, laplace_fxd2_u, biotsavart_fx_u, biotsavart_fxd_u, laplace_dx_u
+from .kernels import _laplace_fxd_u_from_r2, laplace_fxd_u, laplace_fxd2_u, biotsavart_fx_u, biotsavart_fxd_u, laplace_dx_u
 from .surface_ops import upsample, resample, grad2d, surf_normal_area_elem, normal_orientation
 from .singular_quadrature import precompute_singular, select_patch_dim, INTERP_ORDER
 from .utils import active_platform
@@ -205,9 +205,16 @@ def laplace_fxd_u_eval(
     Xs = jnp.transpose(X_src, (1, 0))  # (nsrc, 3)
     Xt = jnp.transpose(X_trg, (1, 0))  # (ntrg, 3)
 
+    cartesian_norm = multi and active_platform() == "cpu"
+
     def _tile_sum(dx, wc):
         if multi:
-            g = laplace_fxd_u(dx, jnp.ones((dx.shape[1],), dtype=dx.dtype))
+            unit_density = jnp.ones((dx.shape[1],), dtype=dx.dtype)
+            if cartesian_norm:
+                x, y, z = jnp.moveaxis(dx, -1, 0)
+                g = _laplace_fxd_u_from_r2(dx, unit_density, (x * x + y * y) + z * z)
+            else:
+                g = laplace_fxd_u(dx, unit_density)
             return jnp.einsum("tsj,ks->ktj", g, wc)
         return jnp.sum(laplace_fxd_u(dx, wc), axis=1)
 

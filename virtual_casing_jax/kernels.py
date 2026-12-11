@@ -48,7 +48,10 @@ def laplace_fxd_u(dx, f):
     f: (...,)
     returns (..., 3)
     """
-    r2 = jnp.sum(dx * dx, axis=-1)
+    return _laplace_fxd_u_from_r2(dx, f, jnp.sum(dx * dx, axis=-1))
+
+
+def _laplace_fxd_u_from_r2(dx, f, r2):
     rinv = _safe_rinv(r2)
     rinv3 = rinv * rinv * rinv
     return -(dx * f[..., None]) * rinv3[..., None] / FOUR_PI

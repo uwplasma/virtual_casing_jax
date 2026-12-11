@@ -3,6 +3,7 @@ import pytest
 import jax
 import jax.numpy as jnp
 
+from virtual_casing_jax import integrals
 from virtual_casing_jax.integrals import (
     biotsavart_fx_u_eval,
     biotsavart_fxd_u_eval,
@@ -190,14 +191,26 @@ def test_direct_integral_evaluators_match_explicit_kernel_sums(eval_fn, manual_f
                                rtol=2e-7, atol=2e-8)
 
 
-def test_float32_multichannel_gradient_matches_source_order_and_layout():
+@pytest.mark.parametrize(
+    "dtype, tol, platform",
+    [
+        pytest.param(jnp.float32, 5e-6, None, id="float32-cpu"),
+        pytest.param(jnp.float64, 1e-12, None, id="float64-cpu"),
+        pytest.param(jnp.float64, 1e-12, "gpu", id="float64-generic"),
+    ],
+)
+def test_multichannel_gradient_matches_source_order_and_layout(dtype, tol, platform, monkeypatch):
+    if platform is not None:
+        # Exercise the generic dispatch on CI's CPU without requiring CUDA.
+        monkeypatch.setattr(integrals, "active_platform", lambda: platform)
+
     rng = np.random.default_rng(618)
     nsrc, ntrg, width = 258, 64, 64
-    source = jnp.asarray(rng.standard_normal((3, nsrc)), dtype=jnp.float32)
-    target = jnp.asarray(rng.standard_normal((3, ntrg)), dtype=jnp.float32)
+    source = jnp.asarray(rng.standard_normal((3, nsrc)), dtype=dtype)
+    target = jnp.asarray(rng.standard_normal((3, ntrg)), dtype=dtype)
     target = target.at[:, 0].set(source[:, nsrc // 2])
-    density = jnp.asarray(rng.standard_normal((2, nsrc)), dtype=jnp.float32)
-    area = jnp.asarray(rng.uniform(0.5, 1.5, nsrc), dtype=jnp.float32)
+    density = jnp.asarray(rng.standard_normal((2, nsrc)), dtype=dtype)
+    area = jnp.asarray(rng.uniform(0.5, 1.5, nsrc), dtype=dtype)
     pad = (-nsrc) % width
 
     @jax.jit
@@ -216,10 +229,22 @@ def test_float32_multichannel_gradient_matches_source_order_and_layout():
         return total.transpose(0, 2, 1)
 
     blocked = jax.jit(lambda xs, xt, d, a: laplace_fxd_u_eval(xs, xt, d, a, chunk_size=width))
-    np.testing.assert_allclose(
-        blocked(source, target, density, area), explicit_chunks(source, target, density, area),
-        rtol=5e-6, atol=5e-6,
-    )
+    inputs = source, target, density, area
+    tangents = tuple(jnp.asarray(rng.standard_normal(x.shape), dtype=dtype) for x in inputs)
+    with jax.default_device(jax.devices("cpu")[0]):
+        inputs = jax.device_put(inputs)
+        tangents = jax.device_put(tangents)
+        actual = jax.jvp(blocked, inputs, tangents)
+        expected = jax.jvp(explicit_chunks, inputs, tangents)
+        cotangent = jnp.asarray(rng.standard_normal(actual[0].shape), dtype=dtype)
+        _, pullback = jax.vjp(blocked, *inputs)
+        actual_grad = pullback(cotangent)
+        _, reference_pullback = jax.vjp(explicit_chunks, *inputs)
+        expected_grad = reference_pullback(cotangent)
+
+    for value, reference in zip((*actual, *actual_grad), (*expected, *expected_grad), strict=True):
+        assert np.isfinite(value).all()
+        np.testing.assert_allclose(value, reference, rtol=tol, atol=tol)
 
 
 def test_direct_integral_evaluators_restore_target_grid_shape():
