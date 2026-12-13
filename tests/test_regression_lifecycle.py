@@ -112,3 +112,9 @@ assert "JAX_ENABLE_X64=1" in messages[0]
         env=env,
         check=True,
     )
+
+
+@pytest.mark.parametrize("order", [0, 17])
+def test_hedgehog_order_outside_the_node_table_is_rejected(order):
+    with pytest.raises(ValueError, match="hedgehog_order"):
+        precompute_singular(6, 10, hedgehog_order=order)
