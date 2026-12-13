@@ -353,6 +353,11 @@ def test_on_surface_targets_get_the_field_of_each_branch_sources(field, shift):
     """On the surface ``internal`` is the filament field and ``external`` the z-axis field."""
     points = _targets(1, 0.0, shift)
     scale = np.max(np.abs(_z_axis_field(points)))
-    for branch, exact in (("internal", _ring_field(points)), ("external", _z_axis_field(points))):
-        (value,), _ = _accurate(field, jnp.asarray(points), order=0, branch=branch)
+    for branch, side in (("internal", 1), ("external", -1)):
+        (value, gradient), _ = _accurate(field, jnp.asarray(points), order=1, branch=branch)
+        exact, exact_gradient = _oracle(points, side)  # the field of the branch's sources, up to sign
+        exact, exact_gradient = side * exact, side * exact_gradient
         assert np.max(np.abs(np.asarray(value) - exact)) <= 1e-8 * scale, branch
+        assert A_MINOR * np.max(np.abs(np.asarray(gradient) - exact_gradient)) <= 1e-5 * scale, branch
+        (near,), _ = _accurate(field, jnp.asarray(_targets(side, 1e-6, shift)), order=0, branch=branch)
+        assert np.max(np.abs(np.asarray(value) - np.asarray(near))) <= 1e-5 * scale, branch
