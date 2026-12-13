@@ -346,3 +346,13 @@ def test_graded_field_gradient_in_the_surface_field_matches_central_differences(
     numeric = (float(value(surface.B_total + step * direction))
                - float(value(surface.B_total - step * direction))) / (2 * step)
     assert abs(autodiff - numeric) <= 1e-6 * abs(numeric), (autodiff, numeric)
+
+
+@pytest.mark.parametrize("shift", (0.0, 0.37))
+def test_on_surface_targets_get_the_field_of_each_branch_sources(field, shift):
+    """On the surface ``internal`` is the filament field and ``external`` the z-axis field."""
+    points = _targets(1, 0.0, shift)
+    scale = np.max(np.abs(_z_axis_field(points)))
+    for branch, exact in (("internal", _ring_field(points)), ("external", _z_axis_field(points))):
+        (value,), _ = _accurate(field, jnp.asarray(points), order=0, branch=branch)
+        assert np.max(np.abs(np.asarray(value) - exact)) <= 1e-8 * scale, branch

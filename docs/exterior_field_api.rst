@@ -108,7 +108,8 @@ noise grows as an inverse power of the distance) it is evaluated at three height
 distance up to 3.5 times it, on the target's side, with ``B`` and its derivatives to the order
 asked for and their height derivative, and a polynomial in the height is fitted through them:
 each side's field is analytic up to the boundary, so a target on the surface
-returns the outside limit. The grading centre is held fixed under
+returns the outside limit for ``branch="internal"`` and the inside limit for
+``branch="external"``: the field of the branch's sources in both cases. The grading centre is held fixed under
 differentiation (the rule's value does not depend on it), so ``jvp``, ``grad``
 and ``jacfwd`` through the targets and the field data agree with the returned
 derivatives, up to the truncation of the fit (``1e-8`` of the scale
