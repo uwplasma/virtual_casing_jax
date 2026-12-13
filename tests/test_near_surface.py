@@ -346,3 +346,8 @@ def test_graded_field_gradient_in_the_surface_field_matches_central_differences(
     numeric = (float(value(surface.B_total + step * direction))
                - float(value(surface.B_total - step * direction))) / (2 * step)
     assert abs(autodiff - numeric) <= 1e-6 * abs(numeric), (autodiff, numeric)
+
+
+def test_no_targets_give_empty_arrays(field):
+    values, estimate = field.B_and_derivatives_accurate_xyz(jnp.zeros((0, 3)), order=1)
+    assert [v.shape for v in values] == [(0, 3), (0, 3, 3)] and estimate.shape == (0,)

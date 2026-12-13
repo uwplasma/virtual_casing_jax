@@ -799,6 +799,9 @@ class VirtualCasingExteriorField:
         route = order if route_order is None else int(route_order)
         points = jnp.asarray(xyz)
         flat = points.reshape((-1, 3)).astype(self.gamma.dtype)
+        if flat.shape[0] == 0:  # no targets: the batching below cannot size itself from nothing
+            return (tuple(jnp.zeros(points.shape[:-1] + (3,) * (k + 1), flat.dtype) for k in range(order + 1)),
+                    jnp.zeros(points.shape[:-1], flat.dtype))
         nodes = self.level_sources(fine)[0]
         reference = jnp.sqrt(jnp.mean(jnp.sum(self.B_total**2, axis=0)))
         extent = jnp.min(jnp.ptp(nodes, axis=0)) / 2.0
