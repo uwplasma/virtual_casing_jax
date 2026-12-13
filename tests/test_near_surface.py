@@ -349,5 +349,11 @@ def test_graded_field_gradient_in_the_surface_field_matches_central_differences(
 
 
 def test_no_targets_give_empty_arrays(field):
-    values, estimate = field.B_and_derivatives_accurate_xyz(jnp.zeros((0, 3)), order=1)
+    values, estimate = field.B_and_derivatives_accurate_xyz(jnp.zeros((0, 3), jnp.float32), order=1)
     assert [v.shape for v in values] == [(0, 3), (0, 3, 3)] and estimate.shape == (0,)
+    assert all(v.dtype == field.gamma.dtype for v in (*values, estimate))
+    (batched,), _ = field.B_and_derivatives_accurate_xyz(jnp.zeros((2, 0, 3)), order=0)
+    assert batched.shape == (2, 0, 3)
+    for bad, order in (((0,), 1), ((3, 0), 1), ((0, 3), 9)):
+        with pytest.raises(ValueError, match="shape|order"):
+            field.B_and_derivatives_accurate_xyz(jnp.zeros(bad), order=order)

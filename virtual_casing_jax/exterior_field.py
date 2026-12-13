@@ -798,8 +798,13 @@ class VirtualCasingExteriorField:
         order = int(order)
         route = order if route_order is None else int(route_order)
         points = jnp.asarray(xyz)
+        if points.ndim == 0 or points.shape[-1] != 3:
+            raise ValueError(f"xyz must have shape (..., 3), got {points.shape}")
         flat = points.reshape((-1, 3)).astype(self.gamma.dtype)
         if flat.shape[0] == 0:  # no targets: the batching below cannot size itself from nothing
+            from .derivative_kernels import MAX_DERIVATIVE_ORDER
+            if not 0 <= order <= MAX_DERIVATIVE_ORDER:
+                raise ValueError(f"order must be 0..{MAX_DERIVATIVE_ORDER}, got {order}")
             return (tuple(jnp.zeros(points.shape[:-1] + (3,) * (k + 1), flat.dtype) for k in range(order + 1)),
                     jnp.zeros(points.shape[:-1], flat.dtype))
         nodes = self.level_sources(fine)[0]
