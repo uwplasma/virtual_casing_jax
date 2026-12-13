@@ -112,3 +112,16 @@ assert "JAX_ENABLE_X64=1" in messages[0]
         env=env,
         check=True,
     )
+
+
+def test_patch_dimension_rounds_down_to_a_template_as_documented():
+    """BIEST's SetupSingular_ takes the largest template not above floor(1.6 digits cond)."""
+    from pathlib import Path
+
+    from virtual_casing_jax.singular_quadrature import select_patch_dim
+
+    templates = [6] + list(range(8, 65, 4))
+    for p in range(1, 80):
+        assert select_patch_dim(p, 0.6250001) == max(t for t in templates if t <= max(p, 6))
+    numerics = (Path(__file__).resolve().parents[1] / "docs" / "numerics.rst").read_text(encoding="utf-8")
+    assert "rounded down to the largest supported template" in numerics

@@ -108,8 +108,8 @@ size is chosen using the same thresholding rules as BIEST:
 
    \\text{PDIM} = \\lfloor 1.6\\,\\text{digits}\\,\\text{cond} \\rfloor
 
-and then rounded up to the nearest supported template value
-``{6, 8, 12, 16, ..., 64}``. The base polar quadrature order is
+and then rounded down to the largest supported template value not above it,
+``{6, 8, 12, 16, ..., 64}`` (6 below 8, 64 at and above 64). The base polar quadrature order is
 ``RAD_DIM_0 = \\lfloor 1.6\\,\\text{PDIM} \\rfloor``.
 
 For Laplace Fxd2U, BIEST uses Hedgehog quadrature with a tripled radial
