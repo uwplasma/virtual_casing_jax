@@ -283,7 +283,10 @@ class VirtualCasingJAX:
             err = float(jnp.max(jnp.abs(0.5 * constant - field)))
             if err < 10 ** (-digits):
                 break
-            quad_nt = int(max(1.0, (digits + 1) / (math.log(err) / math.log(0.1))) * quad_nt_aligned)
+            # digits gained so far; an error of 0.1 or more (none, or NaN) counts as one, where
+            # the logarithm would stall (err >= 1), divide by zero (err == 1) or blow up (err -> 1)
+            gained = -math.log10(err) if 0.0 < err < 0.1 else 1.0
+            quad_nt = int(max(1.0, (digits + 1) / gained) * quad_nt_aligned)
 
         return int(quad_nt_aligned), int(quad_np_aligned)
 
