@@ -47,6 +47,12 @@ def _package_root(module_file: str | None) -> Path | None:
     return None
 
 
+def _source_commit(module_file: str | None) -> str | None:
+    """The commit of the checkout holding ``module_file``; None for an installed wheel."""
+    root = _package_root(module_file)
+    return None if root is None else _git_commit(root)
+
+
 def _relative_l2(candidate: np.ndarray, reference: np.ndarray) -> float:
     denom = np.linalg.norm(reference.ravel())
     if denom == 0.0:
@@ -114,6 +120,7 @@ def _positive_int_or_auto(value: str) -> int | None:
 
 def run_compare(args: argparse.Namespace) -> dict[str, Any]:
     from simsopt import __file__ as simsopt_file
+    from simsopt import __version__ as simsopt_version
     from simsopt.mhd import VirtualCasing as SimsoptVirtualCasing
     from simsopt.mhd import Vmec
 
@@ -169,7 +176,8 @@ def run_compare(args: argparse.Namespace) -> dict[str, Any]:
         "boundary_total_relative_l2": _relative_l2(jax_vc.B_total, simsopt_vc.B_total),
         "geometry_relative_l2": _relative_l2(jax_vc.gamma, simsopt_vc.gamma),
         "virtual_casing_jax_commit": _git_commit(ROOT),
-        "simsopt_commit": _git_commit(_package_root(simsopt_file) or Path(".")),
+        "simsopt_commit": _source_commit(simsopt_file),
+        "simsopt_version": simsopt_version,
     }
 
     if args.bnorm is not None:
