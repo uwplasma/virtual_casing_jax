@@ -346,3 +346,19 @@ def test_graded_field_gradient_in_the_surface_field_matches_central_differences(
     numeric = (float(value(surface.B_total + step * direction))
                - float(value(surface.B_total - step * direction))) / (2 * step)
     assert abs(autodiff - numeric) <= 1e-6 * abs(numeric), (autodiff, numeric)
+
+
+def test_reverse_mode_shape_derivative_on_the_nodes_is_the_finite_difference():
+    """Stretch the surface and its on-node targets in z: the outside limit is smooth in the stretch."""
+    surface = _rotating_ellipse(NPHI, NTHETA, NFP)
+    points = jnp.asarray(_targets(1, 0.0, 0.0)[:2])
+
+    def f(eps):
+        stretch = jnp.array([1.0, 1.0, 1.0 + eps])
+        s = replace(surface, gamma=surface.gamma * stretch[:, None, None])
+        return jnp.sum(_field(s, 6).B_and_derivatives_accurate_xyz(points * stretch, order=0)[0][0])
+
+    h = 1e-4
+    fd, grad = float(f(h) - f(-h)) / (2 * h), float(jax.grad(f)(0.0))
+    # NaN before; within the floor the fitted value's shape derivative is off by about 0.6% here
+    assert abs(grad - fd) <= 1e-2 * abs(fd), (grad, fd)

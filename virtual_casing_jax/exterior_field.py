@@ -854,9 +854,12 @@ class VirtualCasingExteriorField:
         def locate(x):
             """Whether the target is within the floor, its grading centre and distance, and its lift."""
             x = jax.lax.stop_gradient(x)
-            angles = _nearest_surface_point(
+            # held fixed: the foot is stationary in the angles, so the height keeps its first-order
+            # dependence on the surface, and the Newton steps (whose step norm has a NaN gradient
+            # at a zero step, as for a target on a node) stay out of the derivative
+            angles = jax.lax.stop_gradient(_nearest_surface_point(
                 lambda t, p: _graded_point(series, t, p)[0], series["cloud"],
-                series["cloud_angles"], series["cloud_spacing"], x)
+                series["cloud_angles"], series["cloud_spacing"], x))
             foot, e_theta, e_phi = _graded_point(series, angles[0], angles[1])
             normal = jnp.cross(e_theta, e_phi) * series["orientation"]
             normal = normal / jnp.linalg.norm(normal)
