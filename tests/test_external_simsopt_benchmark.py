@@ -84,4 +84,7 @@ def test_an_installed_simsopt_has_no_commit_whatever_the_working_directory(monke
     wheel.write_text("")
     monkeypatch.chdir(BENCHMARK.parents[2])  # inside the virtual_casing_jax checkout
     assert simsopt_vc_compare._source_commit(str(wheel)) is None
+    # a virtual environment inside a checkout
+    (tmp_path / ".git").mkdir()
+    assert simsopt_vc_compare._source_commit(str(wheel)) is None
     assert simsopt_vc_compare._source_commit(str(BENCHMARK)) == simsopt_vc_compare._git_commit(BENCHMARK.parents[2])

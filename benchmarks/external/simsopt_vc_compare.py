@@ -42,6 +42,8 @@ def _package_root(module_file: str | None) -> Path | None:
         return None
     path = Path(module_file).resolve()
     for parent in [path, *path.parents]:
+        if parent.name in ("site-packages", "dist-packages"):  # an install, even inside a checkout
+            return None
         if (parent / ".git").exists():
             return parent
     return None
