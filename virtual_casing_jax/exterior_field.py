@@ -853,8 +853,9 @@ class VirtualCasingExteriorField:
 
         def locate(x):
             """Whether the target is within the floor, its grading centre and distance, and its lift."""
-            x = jax.lax.stop_gradient(x)
-            # held fixed: the foot is stationary in the angles, so the height keeps its first-order
+            # the height and the normal follow the target and the surface, so that the continuation
+            # below has the derivatives of its value; the angles are held fixed: the height is
+            # stationary in them, so it keeps its first-order
             # dependence on the surface, and the Newton steps (whose step norm has a NaN gradient
             # at a zero step, as for a target on a node) stay out of the derivative
             angles = jax.lax.stop_gradient(_nearest_surface_point(
@@ -885,7 +886,14 @@ class VirtualCasingExteriorField:
                     miss = jnp.max(jnp.abs(jets[0] - layer(2, 4.0, 0, moved, sources)[0][0])) / reference
                     return jets, jnp.maximum(miss, series["tail"] / reference)
                 # a polynomial in the height, fitted to the rule and its height derivative at a few heights
-                up = jax.lax.stop_gradient((moved - _graded_point(series, angles[0], angles[1])[0]) / distance)
+                # the line of the fit: the unit normal at the foot, towards the target's side.  The lift
+                # is along the same normal, so the line meets the target for any surface and the fitted
+                # value has the target's derivatives; (moved - foot) / distance would turn with the
+                # tangential motion of the target over a fixed foot, amplified by 1 / distance
+                foot, e_theta, e_phi = _graded_point(series, angles[0], angles[1])
+                normal = jnp.cross(e_theta, e_phi) * series["orientation"]
+                normal = normal / jnp.linalg.norm(normal)
+                up = jnp.where((moved - foot) @ normal < 0.0, -normal, normal)
                 heights = jnp.asarray(_HEIGHTS) * distance
                 scale = heights[-1] - distance
 
