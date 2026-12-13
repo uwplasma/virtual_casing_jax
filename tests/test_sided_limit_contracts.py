@@ -199,9 +199,9 @@ def test_selected_grid_divides_into_the_targets_of_every_field_period_for_half_p
     assert quad_nt % (vc.nfp_eff * vc.trg_nt) == 0 and quad_np % vc.trg_np == 0
 
 
-@pytest.mark.parametrize("first_error", [2.0, float("nan")])
+@pytest.mark.parametrize("first_error", [0.5, 1.0, 2.0, float("nan")])
 def test_grid_selection_refines_a_first_grid_without_a_correct_digit(monkeypatch, first_error):
-    """An error of 1 or more, or NaN, left the grid unrefined; this one ends at a finer grid."""
+    """An error of 1 or more, or NaN, left the grid unrefined; near 1 it blew the grid up."""
     import math
 
     import virtual_casing_jax.virtual_casing as module
@@ -221,4 +221,5 @@ def test_grid_selection_refines_a_first_grid_without_a_correct_digit(monkeypatch
     monkeypatch.setattr(module, "laplace_fxd_u_eval_singular", layer)
     monkeypatch.setattr(module, "curl_single_layer_gradient", lambda g: half + next(errors) * jnp.eye(3)[0][:, None, None])
     vc._select_quad_sizes(3)
-    assert len(grids) == 2 and grids[1] > grids[0]
+    # one step of at most digits + 1 = 4 in each direction, with rounding to the target grid
+    assert len(grids) == 2 and grids[0] < grids[1] <= 25 * grids[0]
