@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 import jax
 import jax.numpy as jnp
+from jax.custom_derivatives import SymbolicZero
 
 from .utils import autotune_chunk_sizes, build_offsurface_levels, resolve_chunk_sizes, warn_if_x64_needed
 from .surface_ops import (
@@ -1166,64 +1167,53 @@ class VirtualCasingJAX:
         remat: bool | None = None,
         hedgehog_order: int = 8,
     ):
-        """Compute Bext with a custom JVP that matches ComputeGradB on-surface."""
+        """Compute Bext with a custom JVP that matches ComputeGradB on-surface.
+
+        The rule differentiates in the targets ``X_trg`` (through ``gradB``)
+        and in the source field ``B0``: ``Bext`` is linear in ``B0``, so the
+        ``B0`` tangent is ``Bext`` of the tangent field. The surface set by
+        :meth:`setup` is not an input of the rule.
+        """
         if X_trg is None:
             raise ValueError("X_trg must be provided for autodiff-enabled evaluation")
 
         B0 = jnp.asarray(B0)
         X_trg = jnp.asarray(X_trg)
         digits = self.digits if digits is None else int(digits)
+        options = {
+            "quad_nt": quad_nt,
+            "quad_np": quad_np,
+            "digits": digits,
+            "chunk_size": chunk_size,
+            "target_chunk_size": target_chunk_size,
+            "pou_dtype": pou_dtype,
+            "patch_dtype": patch_dtype,
+            "interp_block_size": interp_block_size,
+            "remat": remat,
+        }
 
+        # B0 is an argument of the rule, not a closure: a closed-over tracer
+        # leaks out of the rule (UnexpectedTracerError under jax.grad).
         @jax.custom_jvp
-        def _eval(xtrg):
-            return self.compute_external_B(
-                B0,
-                X_trg=xtrg,
-                quad_nt=quad_nt,
-                quad_np=quad_np,
-                digits=digits,
-                chunk_size=chunk_size,
-                target_chunk_size=target_chunk_size,
-                pou_dtype=pou_dtype,
-                patch_dtype=patch_dtype,
-                interp_block_size=interp_block_size,
-                remat=remat,
-            )
+        def _eval(b0, xtrg):
+            return self.compute_external_B(b0, X_trg=xtrg, **options)
 
-        @_eval.defjvp
         def _eval_jvp(primals, tangents):
-            (xtrg,) = primals
-            (dxtrg,) = tangents
-            b = self.compute_external_B(
-                B0,
-                X_trg=xtrg,
-                quad_nt=quad_nt,
-                quad_np=quad_np,
-                digits=digits,
-                chunk_size=chunk_size,
-                target_chunk_size=target_chunk_size,
-                pou_dtype=pou_dtype,
-                patch_dtype=patch_dtype,
-                interp_block_size=interp_block_size,
-                remat=remat,
-            )
-            gradb = self.compute_external_gradB(
-                B0,
-                quad_nt=quad_nt,
-                quad_np=quad_np,
-                digits=digits,
-                hedgehog_order=hedgehog_order,
-                chunk_size=chunk_size,
-                target_chunk_size=target_chunk_size,
-                pou_dtype=pou_dtype,
-                patch_dtype=patch_dtype,
-                interp_block_size=interp_block_size,
-                remat=remat,
-            )
-            db = jnp.einsum("k i t p, i t p -> k t p", gradb, dxtrg)
+            b0, xtrg = primals
+            db0, dxtrg = tangents
+            if isinstance(db0, SymbolicZero):
+                b = _eval(b0, xtrg)
+                db = jnp.zeros_like(b)
+            else:
+                # Bext is linear in B0; jax.jvp (not Bext(db0)) keeps the tangent transposable for reverse mode.
+                b, db = jax.jvp(lambda field: self.compute_external_B(field, X_trg=xtrg, **options), (b0,), (db0,))
+            if not isinstance(dxtrg, SymbolicZero):
+                gradb = self.compute_external_gradB(b0, hedgehog_order=hedgehog_order, **options)
+                db = db + jnp.einsum("k i t p, i t p -> k t p", gradb, dxtrg)
             return b, db
 
-        return _eval(X_trg)
+        _eval.defjvp(_eval_jvp, symbolic_zeros=True)
+        return _eval(B0, X_trg)
 
     def _offsurface_densities(self, B0, digits: int | None = None):
         if not self._setup:
