@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 
-from .utils import resolve_chunk_sizes as _resolve_chunk_sizes, warn_if_x64_needed
+from .utils import concrete_value, resolve_chunk_sizes as _resolve_chunk_sizes, warn_if_x64_needed
 from .surface_ops import (
     complete_vec_field,
     resample,
@@ -170,8 +170,15 @@ def build_patch_idx(quad_nt: int, quad_np: int, trg_nt: int, trg_np: int, nfp_ef
 
 
 def select_patch_dim_from_geom(dX, quad_nt: int, quad_np: int, digits: int):
-    """Select patch_dim0 using surface condition (non-differentiable)."""
-    cond = _surface_cond(dX, quad_nt, quad_np)
+    """Select patch_dim0 from the surface condition of the primal geometry.
+
+    The choice is discrete, so it carries no derivative.  It works under
+    ``jax.grad``; under ``jax.jit`` or ``jax.vmap`` pass ``patch_dim0``.
+    """
+    cond = concrete_value(_surface_cond(dX, quad_nt, quad_np),
+                          "The patch size is chosen from the surface geometry, which has no value "
+                          "inside jax.jit or jax.vmap. Pass patch_dim0, or prepare_functional_setup() "
+                          "on a concrete surface.")
     return select_patch_dim(int(digits), float(cond))
 
 
@@ -223,8 +230,9 @@ def prepare_functional_setup(
 ):
     """Prepare static quadrature setup for functional API.
 
-    This helper is intended to be called outside autodiff; it uses
-    non-differentiable logic to choose patch sizes if not provided.
+    The patch size, when not provided, and the orientation are discrete
+    choices taken from the primal geometry: this works under ``jax.grad`` but
+    not inside ``jax.jit`` unless both are passed.
     """
     surface_coord, nfp_eff = build_surface_coord(X, nfp, half_period, surf_nt, surf_np, trg_nt)
     quad_coord, dX, normal, _, orient = build_quad_setup(
@@ -247,7 +255,7 @@ def prepare_functional_setup(
         quad_np=int(quad_np),
         patch_dim0=int(patch_dim0),
         patch_idx=patch_idx,
-        orient=float(orient),
+        orient=float(concrete_value(orient, "Pass orient to prepare_functional_setup() inside jax.jit.")),
     )
 
 
@@ -1006,12 +1014,35 @@ def compute_external_gradB_offsurf_functional(
         "gradb_off", chunk_size, target_chunk_size, nsrc=nsrc, ntrg=ntrg
     )
 
+    def gradient(X_src, BdotN, J, area_elem):
+        gradG_J = laplace_fxd2_u_eval_vec(
+            X_src,
+            X_trg_flat,
+            J,
+            area_elem,
+            chunk_size=chunk_size,
+            target_chunk_size=target_chunk_size,
+        )
+        gradG_J = jnp.asarray(gradG_J).reshape((3, 3, 3, X_trg_flat.shape[1]))
+
+        gradgradG_BdotN = laplace_fxd2_u_eval(
+            X_src,
+            X_trg_flat,
+            BdotN,
+            area_elem,
+            chunk_size=chunk_size,
+            target_chunk_size=target_chunk_size,
+        )
+        gradgradG_BdotN = jnp.asarray(gradgradG_BdotN).reshape((3, 3, X_trg_flat.shape[1]))
+        return curl_single_layer_gradient(gradG_J) + gradgradG_BdotN
+
     if adaptive:
-        X_src, BdotN, J, area_elem = _offsurface_adapt_grid(
+        gradB = _offsurface_adapt_grid(
             X_src,
             BdotN,
             J,
             X_trg_flat,
+            gradient,
             digits=digits,
             max_Nt=max_Nt,
             max_Np=max_Np,
@@ -1019,28 +1050,8 @@ def compute_external_gradB_offsurf_functional(
             chunk_size=chunk_size,
             target_chunk_size=target_chunk_size,
         )
-
-    gradG_J = laplace_fxd2_u_eval_vec(
-        X_src,
-        X_trg_flat,
-        J,
-        area_elem,
-        chunk_size=chunk_size,
-        target_chunk_size=target_chunk_size,
-    )
-    gradG_J = jnp.asarray(gradG_J).reshape((3, 3, 3, X_trg_flat.shape[1]))
-
-    gradgradG_BdotN = laplace_fxd2_u_eval(
-        X_src,
-        X_trg_flat,
-        BdotN,
-        area_elem,
-        chunk_size=chunk_size,
-        target_chunk_size=target_chunk_size,
-    )
-    gradgradG_BdotN = jnp.asarray(gradgradG_BdotN).reshape((3, 3, X_trg_flat.shape[1]))
-
-    gradB = curl_single_layer_gradient(gradG_J) + gradgradG_BdotN
+    else:
+        gradB = gradient(X_src, BdotN, J, area_elem)
     if X_trg.ndim == 3:
         return gradB.reshape((3, 3, X_trg.shape[1], X_trg.shape[2]))
     return gradB

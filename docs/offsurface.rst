@@ -96,12 +96,17 @@ tolerance, achieved error, final grid, and attempted level count. Fixed
 schedule methods remain finite by construction and return the best result
 from the supplied schedule.
 
+The level is chosen from the primal self-test, so ``jax.grad`` differentiates
+the chosen grid and still raises the convergence error. Inside ``jax.jit`` or
+``jax.vmap`` each level becomes a ``lax.cond`` branch (under ``vmap`` every
+branch runs), and an exhausted budget returns NaN instead of raising.
+
 JIT-Friendly Schedule
 ---------------------
 
-The Python adaptive loop changes grid sizes dynamically, which is not
-compatible with JIT compilation. For JIT-friendly workflows, a fixed
-refinement schedule can be provided:
+The adaptive loop compiles one branch per level up to ``max_levels``. For
+JIT-friendly workflows with a bounded cost, a fixed refinement schedule can be
+provided:
 
 ``computeB_offsurface_adaptive_schedule`` and
 ``computeGradB_offsurface_adaptive_schedule`` accept a static tuple of
