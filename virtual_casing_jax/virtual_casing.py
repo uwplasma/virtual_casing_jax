@@ -20,6 +20,7 @@ import difflib
 import inspect
 import math
 from dataclasses import dataclass, field
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -283,13 +284,11 @@ class VirtualCasingJAX:
             trg_chunk = autotune_chunk_sizes(
                 "b", quad_nt_aligned * quad_np_aligned, trg_nt_self * trg_np_self
             )[1]
-            gradG = jax.jit(
-                lambda qc, dx, dens, ori, pidx: laplace_fxd_u_eval_singular(
-                    qc, dx, dens, self.trg_nt, self.trg_np, self.nfp_eff,
-                    digits=digits, patch_dim0=patch_dim0, patch_idx=pidx,
-                    chunk_size=1024, target_chunk_size=trg_chunk, orient=ori,
-                )
-            )(setup.quad_coord, setup.dX, densities, setup.orient, patch_idx)
+            gradG = jax.jit(partial(
+                laplace_fxd_u_eval_singular, trg_nt=self.trg_nt, trg_np=self.trg_np,
+                nfp=self.nfp_eff, digits=digits, patch_dim0=patch_dim0,
+                chunk_size=1024, target_chunk_size=trg_chunk,
+            ))(setup.quad_coord, setup.dX, densities, orient=setup.orient, patch_idx=patch_idx)
             field = curl_single_layer_gradient(gradG[:3]) + gradG[3]
             err = float(concrete_value(jnp.max(jnp.abs(0.5 * constant - field)), _AUTO_PRECISION_REMEDY))
             if err < 10 ** (-digits):

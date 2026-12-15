@@ -26,7 +26,7 @@ import jax.numpy as jnp
 from .kernels import _laplace_fxd_u_from_r2, laplace_fxd_u, laplace_fxd2_u, biotsavart_fx_u, biotsavart_fxd_u, laplace_dx_u
 from .surface_ops import upsample, resample, grad2d, surf_normal_area_elem, normal_orientation
 from .singular_quadrature import precompute_singular, select_patch_dim, INTERP_ORDER
-from .utils import active_platform, concrete_or_none
+from .utils import active_platform, concrete_or_none, concrete_value
 
 def _grid_to_polar(precomp, ngrid, dtype):
     """Dense (npolar, ngrid) Lagrange interpolation from the patch grid to the polar nodes.
@@ -912,6 +912,21 @@ def _surface_cond(dX, nt: int, npol: int):
     return jnp.sqrt(amax / amin)
 
 
+def _patch_dim_from_geom(dX, nt: int, npol: int, digits: int):
+    """``patch_dim0`` from the primal surface condition; a discrete choice with no derivative."""
+    cond = concrete_value(_surface_cond(dX, nt, npol),
+                          "The patch size is chosen from the surface geometry, which has no value "
+                          "inside jax.jit or jax.vmap. Pass patch_dim0.")
+    return select_patch_dim(digits, float(cond))
+
+
+def _raw_orientation(dX, X):
+    """Sign of the raw ``d/dt x d/dp`` normals: a float when concrete, else a constant tracer."""
+    orient = jax.lax.stop_gradient(surf_normal_area_elem(dX, X, return_orientation=True)[2])
+    value = concrete_or_none(orient)
+    return orient if value is None else float(value)
+
+
 def _build_patch_indices(t_idx, p_idx, nt: int, npol: int, patch_dim0: int):
     patch_dim = 2 * patch_dim0 + 1
     dt = jnp.arange(-patch_dim0, patch_dim0 + 1, dtype=jnp.int32)
@@ -1044,9 +1059,7 @@ def laplace_fxd_u_eval_singular(
     )
 
     if patch_dim0 is None:
-        cond = _surface_cond(dX_src, nt, npol)
-        cond_val = float(cond)
-        patch_dim0 = select_patch_dim(digits, cond_val)
+        patch_dim0 = _patch_dim_from_geom(dX_src, nt, npol, digits)
     if rad_dim is None:
         rad_dim = int(patch_dim0 * 1.6)
 
@@ -1082,7 +1095,7 @@ def laplace_fxd_u_eval_singular(
 
     if orient is None:
         # orientation of the raw (d/dt x d/dp) normals, which the patch correction rebuilds
-        orient = float(surf_normal_area_elem(dX_src, X_src, return_orientation=True)[2])
+        orient = _raw_orientation(dX_src, X_src)
     invNt = 1.0 / nt
     invNp = 1.0 / npol
 
@@ -1259,9 +1272,7 @@ def laplace_dx_u_eval_singular(
     )
 
     if patch_dim0 is None:
-        cond = _surface_cond(dX_src, nt, npol)
-        cond_val = float(cond)
-        patch_dim0 = select_patch_dim(digits, cond_val)
+        patch_dim0 = _patch_dim_from_geom(dX_src, nt, npol, digits)
     if rad_dim is None:
         rad_dim = int(patch_dim0 * 1.6)
 
@@ -1292,7 +1303,7 @@ def laplace_dx_u_eval_singular(
 
     if orient is None:
         # `normal` is already flipped outward; the patch correction needs the raw orientation
-        orient = float(surf_normal_area_elem(dX_src, X_src, return_orientation=True)[2])
+        orient = _raw_orientation(dX_src, X_src)
     invNt = 1.0 / nt
     invNp = 1.0 / npol
 
@@ -1433,9 +1444,7 @@ def laplace_fxd2_u_eval_singular(
     )
 
     if patch_dim0 is None:
-        cond = _surface_cond(dX_src, nt, npol)
-        cond_val = float(cond)
-        patch_dim0 = select_patch_dim(digits, cond_val)
+        patch_dim0 = _patch_dim_from_geom(dX_src, nt, npol, digits)
     if rad_dim is None:
         rad_dim = int(patch_dim0 * 1.6)
 
@@ -1468,7 +1477,7 @@ def laplace_fxd2_u_eval_singular(
 
     if orient is None:
         # orientation of the raw (d/dt x d/dp) normals, which the patch correction rebuilds
-        orient = float(surf_normal_area_elem(dX_src, X_src, return_orientation=True)[2])
+        orient = _raw_orientation(dX_src, X_src)
     invNt = 1.0 / nt
     invNp = 1.0 / npol
 
