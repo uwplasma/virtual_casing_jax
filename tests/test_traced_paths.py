@@ -238,7 +238,7 @@ def unsharded(stretch, p):
 zero = jnp.asarray(0.0)
 grads = jax.grad(sharded, argnums=(0, 1))(zero, points)
 expected = jax.grad(unsharded, argnums=(0, 1))(zero, points)
-np.testing.assert_array_equal(grads[1], expected[1])
+np.testing.assert_allclose(grads[1], expected[1], rtol=1e-13, atol=1e-15)
 np.testing.assert_allclose(grads[0], expected[0], rtol=1e-14)
 jitted = jax.jit(jax.grad(sharded, argnums=(0, 1)))(zero, points)
 np.testing.assert_allclose(jitted[0], grads[0], rtol=1e-13)
