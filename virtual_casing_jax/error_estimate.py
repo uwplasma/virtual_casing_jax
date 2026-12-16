@@ -27,8 +27,9 @@ Because it is a-priori it can be inverted for the grid: the error falls like
 tracing and hand the schedule a single static grid -- no ``lax.cond``, so every
 schedule becomes branch-free and its derivatives are exactly that grid's.
 
-This is host-side planning code, like ``VirtualCasingJAX.plan_precision``: it
-runs on concrete geometry, outside any trace, and is written in NumPy.  The
+This is planning code, like ``VirtualCasingJAX.plan_precision``: it runs on
+concrete geometry in NumPy.  :func:`kst_error_estimate` also accepts traced
+targets, for which the same formulas run in ``jax.numpy`` and are differentiable.  The
 kernel order ``k`` (0 for ``B``, 1 for ``gradB``, ...) enters as ``p = 3/2 + k``
 and a numerator ``c_k |K| |r|^(k+1) / (4 pi)`` with ``c_k = 1, 3, 15, 105``.
 """
@@ -38,7 +39,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import jax
+import jax.numpy as jnp
 import numpy as np
+
+from .utils import concrete_or_none
 
 __all__ = [
     "BoundarySeries",
@@ -121,19 +126,20 @@ class BoundarySeries:
         ``derivatives=False`` only the position is formed, which is all Newton
         needs while it is iterating.
         """
-        theta = np.asarray(theta, dtype=complex)
-        phi = np.asarray(phi, dtype=complex)
-        theta_phase = np.exp(1j * np.multiply.outer(theta, self.m))
-        phi_phase = np.exp(1j * np.multiply.outer(phi, self.n))
+        xp = _array_module(theta, phi)
+        theta = xp.asarray(theta, dtype=complex)
+        phi = xp.asarray(phi, dtype=complex)
+        theta_phase = xp.exp(1j * xp.multiply.outer(theta, self.m))
+        phi_phase = xp.exp(1j * xp.multiply.outer(phi, self.n))
 
         def contract(weighted):
-            return np.einsum("...m,kmn,...n->...k", theta_phase, weighted, phi_phase,
+            return xp.einsum("...m,kmn,...n->...k", theta_phase, weighted, phi_phase,
                              optimize=True)
 
         rz = contract(self.coefficients)
         R, Z = rz[..., 0], rz[..., 1]
-        cos_phi, sin_phi = np.cos(phi), np.sin(phi)
-        position = np.stack([R * cos_phi, R * sin_phi, Z], axis=-1)
+        cos_phi, sin_phi = xp.cos(phi), xp.sin(phi)
+        position = xp.stack([R * cos_phi, R * sin_phi, Z], axis=-1)
         if not derivatives:
             return position
 
@@ -141,10 +147,15 @@ class BoundarySeries:
         rz_phi = contract(self.coefficients * (1j * self.n)[None, :])
         R_theta, Z_theta = rz_theta[..., 0], rz_theta[..., 1]
         R_phi, Z_phi = rz_phi[..., 0], rz_phi[..., 1]
-        d_theta = np.stack([R_theta * cos_phi, R_theta * sin_phi, Z_theta], axis=-1)
-        d_phi = np.stack([R_phi * cos_phi - R * sin_phi,
+        d_theta = xp.stack([R_theta * cos_phi, R_theta * sin_phi, Z_theta], axis=-1)
+        d_phi = xp.stack([R_phi * cos_phi - R * sin_phi,
                           R_phi * sin_phi + R * cos_phi, Z_phi], axis=-1)
         return position, d_theta, d_phi
+
+
+def _array_module(*arrays):
+    """``jax.numpy`` when any input is traced, NumPy otherwise."""
+    return jnp if any(isinstance(a, jax.core.Tracer) for a in arrays) else np
 
 
 def boundary_series_from_gamma(gamma, nfp: int) -> BoundarySeries:
@@ -170,11 +181,12 @@ def _complex_roots(series, targets, theta, phi, direction, guess):
     than broken out of per target, so every target follows the same code path;
     converged entries take steps of order the rounding error and stay put.
     """
+    xp = _array_module(targets, guess)
     wavenumbers = series.n if direction == "phi" else series.m
     ceiling = _EXPONENT_CAP / max(float(np.max(np.abs(wavenumbers))), 1.0)
 
     def clamp(current):
-        return np.real(current) + 1j * np.clip(np.imag(current), -ceiling, ceiling)
+        return xp.real(current) + 1j * xp.clip(xp.imag(current), -ceiling, ceiling)
 
     variable = clamp((phi if direction == "phi" else theta) + 1j * guess)
 
@@ -188,42 +200,50 @@ def _complex_roots(series, targets, theta, phi, direction, guess):
     for _ in range(_NEWTON_STEPS):
         position, derivative = evaluate(variable)  # noqa: F841 - both used below
         separation = position - targets
-        value = np.sum(separation * separation, axis=-1)
-        slope = 2.0 * np.sum(separation * derivative, axis=-1)
+        value = xp.sum(separation * separation, axis=-1)
+        slope = 2.0 * xp.sum(separation * derivative, axis=-1)
         stalled = slope == 0.0
-        step = np.where(stalled, 0.0, value / np.where(stalled, 1.0, slope))
+        step = xp.where(stalled, 0.0, value / xp.where(stalled, 1.0, slope))
         variable = clamp(variable - step)
-        if np.all(np.abs(step) < _NEWTON_TOLERANCE):
+        # traced: stop on the primal step; inside jax.jit every step runs
+        known = concrete_or_none(step)
+        if known is not None and np.all(np.abs(known) < _NEWTON_TOLERANCE):
             break
 
     position, derivative = evaluate(variable)
     separation = position - targets
-    denominator = 2.0 * np.sum(separation * derivative, axis=-1)
+    denominator = 2.0 * xp.sum(separation * derivative, axis=-1)
     singular = denominator == 0.0
-    factor = np.where(singular, np.inf, 1.0 / np.where(singular, 1.0, denominator))
+    factor = xp.where(singular, np.inf, 1.0 / xp.where(singular, 1.0, denominator))
     # A root pinned at the ceiling is not a root: mark it so the caller can
     # decide from the target's real distance instead of trusting it.
-    factor = np.where(np.abs(np.imag(variable)) >= ceiling, np.nan, factor)
-    return variable, factor, np.sqrt(np.sum(np.abs(separation) ** 2, axis=-1))
+    factor = xp.where(xp.abs(xp.imag(variable)) >= ceiling, np.nan, factor)
+    return variable, factor, xp.sqrt(xp.sum(xp.abs(separation) ** 2, axis=-1))
 
 
 def _combined_root_line_integrals(count, separation, parallel, transverse, imaginary_part):
     """``int exp(-n Im t0(s)) ds`` per target, combined linear root model (KST eqs. 101-104)."""
+    xp = _array_module(separation, parallel, transverse, imaginary_part)
     s = np.linspace(-np.pi, np.pi, _LINE_SAMPLES)
     row = s[None, :]
 
     def dot(u, v):
-        return np.sum(u * v, axis=-1)[:, None]
+        return xp.sum(u * v, axis=-1)[:, None]
 
     a = (dot(separation, separation) + 2.0 * dot(separation, transverse) * row
          + dot(transverse, transverse) * row**2)
     b = 2.0 * dot(separation, parallel) + 2.0 * dot(transverse, parallel) * row
     c = dot(parallel, parallel)
-    imaginary = np.sqrt(np.maximum(4.0 * a * c - b**2, 0.0)) / (2.0 * c)
+    discriminant = 4.0 * a * c - b**2
+    if xp is np:
+        imaginary = np.sqrt(np.maximum(discriminant, 0.0)) / (2.0 * c)
+    else:  # same value; a zero discriminant must not give an infinite derivative
+        positive = discriminant > 0.0
+        imaginary = jnp.where(positive, jnp.sqrt(jnp.where(positive, discriminant, 1.0)), 0.0) / (2.0 * c)
     shifted = (imaginary_part[:, None] - imaginary[:, _LINE_SAMPLES // 2, None] + imaginary)
     # Im t0 is a distance from the real axis: the linear model may dip below
     # zero away from its centre, but the root it stands for cannot.
-    return np.trapezoid(np.exp(-count * np.maximum(shifted, 0.0)), s, axis=-1)
+    return xp.trapezoid(xp.exp(-count * xp.maximum(shifted, 0.0)), s, axis=-1)
 
 
 def _node_positions(series, n_toroidal, n_poloidal):
@@ -300,15 +320,42 @@ def kst_error_estimate(series, targets, level, order, density_magnitude):
     Returns
     -------
     ``(n,)`` array of estimated absolute errors.
+
+    Traced ``targets`` are differentiable: the nearest node and the Newton stop
+    are discrete and taken from the primal, and a target whose estimate is
+    reported as zero or infinite has a zero derivative.  Under ``jax.grad`` the
+    value is the NumPy one; inside ``jax.jit`` ``density_magnitude`` must be a
+    constant.
     """
     order = int(order)
     if not 0 <= order < len(_DERIVATIVE_CONSTANTS):
         raise ValueError(f"order must be 0..{len(_DERIVATIVE_CONSTANTS) - 1}, got {order}")
-    n_toroidal, n_poloidal = int(level[0]), int(level[1])
-    targets = np.asarray(targets, dtype=float)
+    level = (int(level[0]), int(level[1]))
+    if not isinstance(targets, jax.core.Tracer):
+        targets = np.asarray(targets, dtype=float)
     if targets.ndim != 2 or targets.shape[1] != 3:
         raise ValueError(f"targets must have shape (n, 3), got {targets.shape}")
+    if not isinstance(targets, jax.core.Tracer):
+        return _kst_error_estimate(series, targets, level, order, density_magnitude)
 
+    known = concrete_or_none(targets)
+    if known is not None:
+        primal = _kst_error_estimate(series, known.astype(float), level, order, density_magnitude)
+    else:
+        primal = _kst_error_estimate(series, jax.lax.stop_gradient(targets), level, order,
+                                     density_magnitude)
+    # A non-finite or far estimate is a flag, not a function of the target:
+    # route its tangent around the formulas so their inf/NaN cannot reach it.
+    keep = jnp.isfinite(primal) & (primal > 0.0)
+    targets = jnp.where(keep[:, None], targets, jax.lax.stop_gradient(targets))
+    traced = _kst_error_estimate(series, targets, level, order, density_magnitude, known)
+    return jnp.where(keep, traced - jax.lax.stop_gradient(traced) + primal, primal)
+
+
+def _kst_error_estimate(series, targets, level, order, density_magnitude, known=None):
+    """The estimate in NumPy, or in ``jax.numpy`` for traced ``targets``."""
+    xp = _array_module(targets)
+    n_toroidal, n_poloidal = level
     theta_nodes = np.linspace(0.0, 2.0 * np.pi, n_poloidal, endpoint=False)
     phi_nodes = np.linspace(0.0, 2.0 * np.pi, n_toroidal, endpoint=False)
     phi_mesh, theta_mesh = np.meshgrid(phi_nodes, theta_nodes, indexing="ij")
@@ -317,35 +364,42 @@ def kst_error_estimate(series, targets, level, order, density_magnitude):
     exponent = 1.5 + order
     constant = _DERIVATIVE_CONSTANTS[order]
     flat_theta, flat_phi = theta_mesh.ravel(), phi_mesh.ravel()
-    nearest = _nearest_node_indices(nodes, targets)
+    if xp is np:
+        nearest = _nearest_node_indices(nodes, targets)
+    elif known is not None:
+        nearest = _nearest_node_indices(nodes, np.asarray(known, dtype=float))
+    else:
+        primal = jax.lax.stop_gradient(targets)
+        nearest = jnp.argmin(jnp.sum((nodes[None, :, :] - primal[:, None, :]) ** 2, axis=-1), axis=1)
+        flat_theta, flat_phi = jnp.asarray(flat_theta), jnp.asarray(flat_phi)
     theta_star, phi_star = flat_theta[nearest], flat_phi[nearest]
 
     position, d_theta, d_phi = series.evaluate(theta_star, phi_star)
-    separation = np.real(position) - targets
-    distance = np.linalg.norm(separation, axis=-1)
+    separation = xp.real(position) - targets
+    distance = xp.linalg.norm(separation, axis=-1)
     if callable(density_magnitude):
         magnitude = np.array([density_magnitude(t, p)
                               for t, p in zip(theta_star, phi_star)])
     else:
         magnitude = np.full(len(targets), float(density_magnitude))
 
-    estimates = np.zeros(len(targets))
+    estimates = xp.zeros(len(targets))
     for direction, count, parallel, transverse in (
-        ("phi", n_toroidal, np.real(d_phi), np.real(d_theta)),
-        ("theta", n_poloidal, np.real(d_theta), np.real(d_phi)),
+        ("phi", n_toroidal, xp.real(d_phi), xp.real(d_theta)),
+        ("theta", n_poloidal, xp.real(d_theta), xp.real(d_phi)),
     ):
         # |gamma(t) - x|^2 = 0 puts the root about asinh(d / |gamma'|) off the
         # real axis: d / |gamma'| near the surface, only logarithmic far away.
         # The linear guess alone started far targets so far out that the
         # series overflowed and the estimate came back NaN.
-        guess = np.arcsinh(distance / np.maximum(np.linalg.norm(parallel, axis=-1), 1e-300))
+        guess = xp.arcsinh(distance / xp.maximum(xp.linalg.norm(parallel, axis=-1), 1e-300))
         root, factor, root_distance = _complex_roots(
             series, targets, theta_star, phi_star, direction, guess)
         line = _combined_root_line_integrals(
-            count, separation, parallel, transverse, np.abs(root.imag))
+            count, separation, parallel, transverse, xp.abs(xp.imag(root)))
         with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
             estimates += (constant * magnitude * root_distance ** (order + 1) / (4.0 * np.pi)
-                          * np.abs(factor) ** exponent
+                          * xp.abs(factor) ** exponent
                           * 4.0 * np.pi * count ** (exponent - 1.0) / math.gamma(exponent)
                           * line)
 
@@ -356,7 +410,7 @@ def kst_error_estimate(series, targets, level, order, density_magnitude):
     spacing = max(float(np.max(np.linalg.norm(np.roll(grid, -1, axis=0) - grid, axis=-1))),
                   float(np.max(np.linalg.norm(np.roll(grid, -1, axis=1) - grid, axis=-1))))
     far = distance >= _FAR_SPACINGS * spacing
-    return np.where(np.isfinite(estimates), estimates, np.where(far, 0.0, np.inf))
+    return xp.where(xp.isfinite(estimates), estimates, xp.where(far, 0.0, np.inf))
 
 
 def density_magnitude_from_surface(surface_data):

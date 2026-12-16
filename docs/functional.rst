@@ -27,10 +27,12 @@ Core functions live in ``virtual_casing_jax.functional``:
 * ``compute_external_gradB_functional`` / ``compute_internal_gradB_functional``:
   on-surface gradients.
 
-Because the patch size and quadrature sizes are *discrete* decisions, they must
-remain fixed during differentiation. The helper ``prepare_functional_setup``
-can be used to compute those values outside autodiff, and then passed into the
-functional calls as static arguments.
+Because the patch size and quadrature sizes are *discrete* decisions, they carry
+no derivative. With ``patch_dim0=None`` the patch size is chosen from the primal
+geometry, which works under ``jax.grad``; inside ``jax.jit`` or ``jax.vmap`` it
+must be passed. The helper ``prepare_functional_setup`` computes those values
+once on a concrete surface, to be passed into the functional calls as static
+arguments.
 
 Example
 -------

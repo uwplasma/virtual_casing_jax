@@ -168,8 +168,7 @@ anchored to the configured surface nodes.
 
 For off-surface GradB, no custom JVP is used. The kernels are smooth
 off the surface, so JAX can differentiate through the direct quadrature
-if needed, though this is currently not JIT-friendly when adaptive
-refinement is enabled.
+if needed, also with adaptive refinement (see :doc:`offsurface`).
 
 Performance and Memory Controls
 -------------------------------
