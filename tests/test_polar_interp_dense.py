@@ -98,3 +98,33 @@ def test_dense_interpolation_gradient_matches_gather_and_finite_differences():
     h = 1e-5
     fd = (float(loss(X.at[i].add(h), "dense")) - float(loss(X.at[i].add(-h), "dense"))) / (2 * h)
     assert abs(g_dense[i] - fd) <= 1e-4 * (abs(fd) + 1.0)
+
+
+@pytest.mark.parametrize("density_shape", [(4,), ()])
+def test_gather_matches_dense_in_value_jvp_and_vjp_at_a_wide_patch(density_shape):
+    # The gathers sum the polar nodes' part against the densities interpolated to the
+    # polar nodes, the dense mode maps the polar kernel onto the patch grid: the same
+    # linear map, so values and both derivative directions agree to rounding.
+    nt = npol = 64
+    X = _surface(nt, npol)
+    rng = np.random.default_rng(5)
+    density = jnp.asarray(rng.normal(size=density_shape + X.shape[1:]))
+    X_dot = jnp.asarray(rng.normal(size=X.shape)) * 1e-3
+    density_dot = jnp.asarray(rng.normal(size=density.shape))
+
+    def field(mode):
+        def f(Xv, dv):
+            return laplace_fxd_u_eval_singular(
+                Xv, grad2d(Xv, nt, npol), dv, _NT, _NP, 1, patch_dim0=16,
+                target_chunk_size=16, interp_block_size=mode)
+        return f
+
+    results = {}
+    for mode in (None, "dense"):
+        out, out_dot = jax.jvp(field(mode), (X, density), (X_dot, density_dot))
+        _, pullback = jax.vjp(field(mode), X, density)
+        cotangent = jnp.asarray(np.random.default_rng(6).normal(size=out.shape))
+        results[mode] = (out, out_dot) + pullback(cotangent)
+    for gather, dense in zip(results[None], results["dense"]):
+        dense = np.asarray(dense)
+        np.testing.assert_allclose(np.asarray(gather), dense, rtol=0, atol=1e-10 * np.max(np.abs(dense)))
