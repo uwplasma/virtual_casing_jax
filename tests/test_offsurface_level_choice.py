@@ -315,3 +315,20 @@ def test_a_finer_level_has_no_interpolation_floor():
 
     error = np.linalg.norm(value - reference, axis=1) / np.linalg.norm(reference, axis=1)
     assert error.max() <= 1e-11, error.max()
+
+
+def test_on_surface_limits_reach_the_documented_accuracy():
+    """docs/validation.rst: the 24 x 48 rotating ellipse at digits 6: 1.6e-8 measured, 2e-8 asserted, both sides."""
+    from virtual_casing_jax.virtual_casing import VirtualCasingJAX
+
+    nphi, ntheta, nfp = 24, 48, 3
+    surface = _rotating_ellipse(nphi, ntheta, nfp)
+    points = np.asarray(surface.gamma).reshape(3, -1).T
+    inside = jnp.asarray(_ring_field(points).T.reshape(surface.gamma.shape))
+    outside = jnp.asarray(_z_axis_field(points).T.reshape(surface.gamma.shape))
+    total = inside + outside
+    scale = float(jnp.max(jnp.linalg.norm(total, axis=0)))
+    vc = VirtualCasingJAX()
+    vc.setup(6, nfp, False, nphi, ntheta, surface.gamma, nphi, ntheta, nphi, ntheta)
+    assert float(jnp.max(jnp.abs(vc.compute_internal_B(total, digits=6) - inside))) <= 2e-8 * scale
+    assert float(jnp.max(jnp.abs(vc.compute_external_B(total, digits=6) - outside))) <= 2e-8 * scale
