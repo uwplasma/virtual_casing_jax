@@ -76,3 +76,15 @@ def test_missing_dependency_writes_skipped_report_and_exits_one(monkeypatch, tmp
         "status": "skipped",
         "reason": "missing optional dependency: No module named 'simsopt'",
     }
+
+
+def test_an_installed_simsopt_has_no_commit_whatever_the_working_directory(monkeypatch, tmp_path):
+    wheel = tmp_path / "site-packages" / "simsopt" / "__init__.py"
+    wheel.parent.mkdir(parents=True)
+    wheel.write_text("")
+    monkeypatch.chdir(BENCHMARK.parents[2])  # inside the virtual_casing_jax checkout
+    assert simsopt_vc_compare._source_commit(str(wheel)) is None
+    # a virtual environment inside a checkout
+    (tmp_path / ".git").mkdir()
+    assert simsopt_vc_compare._source_commit(str(wheel)) is None
+    assert simsopt_vc_compare._source_commit(str(BENCHMARK)) == simsopt_vc_compare._git_commit(BENCHMARK.parents[2])

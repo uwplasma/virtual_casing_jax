@@ -6,6 +6,7 @@ import warnings
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 _precision_warning_emitted = False
 
@@ -27,6 +28,29 @@ def warn_if_x64_needed(digits: int, dtype) -> None:
             stacklevel=3,
         )
         _precision_warning_emitted = True
+
+
+def concrete_or_none(x):
+    """NumPy value of ``x`` with its derivative dropped, or ``None`` without one.
+
+    Discrete choices (grid sizes, patch sizes, refinement levels) are taken from
+    this value.  Under ``jax.grad`` or ``jax.jvp`` the primal is known at trace
+    time; under ``jax.jit`` or ``jax.vmap`` it is not.
+    """
+    if not isinstance(x, jax.core.Tracer):
+        return np.asarray(x)
+    try:
+        return np.asarray(jax.lax.stop_gradient(x))
+    except (jax.errors.ConcretizationTypeError, jax.errors.TracerArrayConversionError):
+        return None
+
+
+def concrete_value(x, remedy: str):
+    """As :func:`concrete_or_none`, raising ``ConcretizationTypeError`` with ``remedy``."""
+    value = concrete_or_none(x)
+    if value is None:
+        raise jax.errors.ConcretizationTypeError(jax.lax.stop_gradient(x), remedy)
+    return value
 
 
 def soa_to_array(vec, dof: int, nt: int, npol: int):

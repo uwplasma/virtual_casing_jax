@@ -52,6 +52,9 @@ agrees with finite differences.
 ![gradients](docs/readme_gradients.png)
 
 **CPU and GPU.** The default evaluator runs unchanged on either; throughput in targets per second.
+On 2000 targets around a 64 x 64 rotating ellipse it reaches 650.8 targets/s on a shared 36-thread
+Xeon W-2295 and 13739.4 on an RTX A4000 at one minor radius from the surface, and 17.9 and 321.9
+at 0.01 minor radii, where the graded rule takes over (`docs/speed.json`).
 
 ![speed](docs/readme_speed.png)
 
@@ -192,7 +195,7 @@ sphinx-build -b html docs docs/_build/html
 Profiling
 ---------
 
-Use the profiling harness to capture JAX traces and inspect performance:
+Use the profiling script to capture JAX traces and inspect performance:
 
 ```bash
 JAX_ENABLE_X64=1 python tools/profile_vc.py --case case_vc --op B --jit \
@@ -239,7 +242,8 @@ points = [[1.8, 0.0, 0.0]]
 B_plasma, estimate = field.B_plasma_xyz(points, return_estimate=True)
 gradB_plasma = field.gradB_plasma_xyz(points)
 
-# Large target batches can use every visible JAX device.
+# Large target batches can use every visible JAX device. The targets go through host
+# memory: inside a jitted graph, and for single points, call B_xyz instead.
 B_total = field.B_xyz_sharded(points)
 ```
 

@@ -20,11 +20,14 @@ import difflib
 import inspect
 import math
 from dataclasses import dataclass, field
+from functools import partial
 
 import jax
 import jax.numpy as jnp
 
-from .utils import autotune_chunk_sizes, build_offsurface_levels, resolve_chunk_sizes, warn_if_x64_needed
+from .utils import (
+    autotune_chunk_sizes, build_offsurface_levels, concrete_value, resolve_chunk_sizes, warn_if_x64_needed,
+)
 from .surface_ops import (
     complete_vec_field,
     resample,
@@ -78,6 +81,12 @@ class PrecisionPlan:
     quad_np: int
     patch_dim0: int
     patch_idx: jax.Array
+
+
+_AUTO_PRECISION_REMEDY = (
+    "Automatic quadrature and patch sizes are chosen from the surface geometry, which has no "
+    "value inside jax.jit or jax.vmap. Choose them on a concrete surface with plan_precision() "
+    "and pass precision=, or pass quad_nt, quad_np, patch_dim0 and patch_idx.")
 
 
 def _check_jit_kwargs(method: str, target, kwargs) -> None:
@@ -225,8 +234,11 @@ class VirtualCasingJAX:
         surf_nt_full = int(self.surface_coord.shape[1])
         surf_np_full = int(self.surface_coord.shape[2])
         src_nt_full = int(self.nfp_eff * self.src_nt)
+        # The sizes are discrete: choose them on the primal surface, so a traced
+        # surface neither concretizes nor linearizes the probe solves below.
+        surface = jax.lax.stop_gradient(self.surface_coord)
 
-        dX = grad2d(self.surface_coord, surf_nt_full, surf_np_full)
+        dX = grad2d(surface, surf_nt_full, surf_np_full)
         dX_np = jnp.asarray(dX)
 
         xt = dX_np[0]
@@ -238,8 +250,8 @@ class VirtualCasingJAX:
         m00 = (xt * xt + yt * yt + zt * zt) / (surf_nt_full * surf_nt_full)
         m11 = (xp * xp + yp * yp + zp * zp) / (surf_np_full * surf_np_full)
         ratio = jnp.sqrt(m00 / m11)
-        amin = float(jnp.min(ratio))
-        amax = float(jnp.max(ratio))
+        amin = float(concrete_value(jnp.min(ratio), _AUTO_PRECISION_REMEDY))
+        amax = float(concrete_value(jnp.max(ratio), _AUTO_PRECISION_REMEDY))
 
         optim_aspect_ratio = math.sqrt(amin * amax) * surf_nt_full / surf_np_full
         cond = math.sqrt(amax / amin)
@@ -262,7 +274,7 @@ class VirtualCasingJAX:
             quad_np_aligned = self.trg_np * max(1, round((quad_nt / optim_aspect_ratio) / self.trg_np))
             quad_nt_aligned = self.nfp_eff * self.trg_nt * max(1, round(
                 (optim_aspect_ratio * quad_np_aligned) / (self.nfp_eff * self.trg_nt)))
-            setup = self._build_quad_setup(quad_nt_aligned, quad_np_aligned)
+            setup = self._build_quad_setup(quad_nt_aligned, quad_np_aligned, surface)
             c = jnp.broadcast_to(constant, setup.normal.shape)
             densities = jnp.concatenate(
                 (cross_prod(c, setup.normal), dot_prod(c, setup.normal)[None, ...]),
@@ -272,26 +284,28 @@ class VirtualCasingJAX:
             trg_chunk = autotune_chunk_sizes(
                 "b", quad_nt_aligned * quad_np_aligned, trg_nt_self * trg_np_self
             )[1]
-            gradG = jax.jit(
-                lambda qc, dx, dens, ori, pidx: laplace_fxd_u_eval_singular(
-                    qc, dx, dens, self.trg_nt, self.trg_np, self.nfp_eff,
-                    digits=digits, patch_dim0=patch_dim0, patch_idx=pidx,
-                    chunk_size=1024, target_chunk_size=trg_chunk, orient=ori,
-                )
-            )(setup.quad_coord, setup.dX, densities, setup.orient, patch_idx)
+            gradG = jax.jit(partial(
+                laplace_fxd_u_eval_singular, trg_nt=self.trg_nt, trg_np=self.trg_np,
+                nfp=self.nfp_eff, digits=digits, patch_dim0=patch_dim0,
+                chunk_size=1024, target_chunk_size=trg_chunk,
+            ))(setup.quad_coord, setup.dX, densities, orient=setup.orient, patch_idx=patch_idx)
             field = curl_single_layer_gradient(gradG[:3]) + gradG[3]
-            err = float(jnp.max(jnp.abs(0.5 * constant - field)))
+            err = float(concrete_value(jnp.max(jnp.abs(0.5 * constant - field)), _AUTO_PRECISION_REMEDY))
             if err < 10 ** (-digits):
                 break
-            quad_nt = int(max(1.0, (digits + 1) / (math.log(err) / math.log(0.1))) * quad_nt_aligned)
+            # digits gained so far; an error of 0.1 or more (none, or NaN) counts as one, where
+            # the logarithm would stall (err >= 1), divide by zero (err == 1) or blow up (err -> 1)
+            gained = -math.log10(err) if 0.0 < err < 0.1 else 1.0
+            quad_nt = int(max(1.0, (digits + 1) / gained) * quad_nt_aligned)
 
         return int(quad_nt_aligned), int(quad_np_aligned)
 
-    def _build_quad_setup(self, quad_nt: int, quad_np: int):
-        surf_nt_full = int(self.surface_coord.shape[1])
-        surf_np_full = int(self.surface_coord.shape[2])
+    def _build_quad_setup(self, quad_nt: int, quad_np: int, surface_coord=None):
+        surface_coord = self.surface_coord if surface_coord is None else surface_coord
+        surf_nt_full = int(surface_coord.shape[1])
+        surf_np_full = int(surface_coord.shape[2])
         quad_coord = resample(
-            self.surface_coord,
+            surface_coord,
             surf_nt_full,
             surf_np_full,
             quad_nt,
@@ -313,7 +327,8 @@ class VirtualCasingJAX:
         )
 
     def _get_patch_idx(self, setup: QuadSetup, digits: int):
-        cond = float(_surface_cond(setup.dX, setup.quad_nt, setup.quad_np))
+        cond = float(concrete_value(_surface_cond(setup.dX, setup.quad_nt, setup.quad_np),
+                                    _AUTO_PRECISION_REMEDY))
         patch_dim0 = select_patch_dim(digits, cond)
         patch_idx = setup.patch_idx_cache.get(patch_dim0)
         if patch_idx is None:
@@ -1625,12 +1640,35 @@ class VirtualCasingJAX:
         chunk_size, target_chunk_size = self._resolve_chunk_sizes(
             "gradb_off", chunk_size, target_chunk_size, nsrc=nsrc, ntrg=ntrg
         )
+        def gradient(X_src, BdotN, J, area_elem):
+            gradG_J = laplace_fxd2_u_eval_vec(
+                X_src,
+                X_trg_flat,
+                J,
+                area_elem,
+                chunk_size=chunk_size,
+                target_chunk_size=target_chunk_size,
+            )
+            gradG_J = jnp.asarray(gradG_J).reshape((3, 3, 3, ntrg))
+
+            gradgradG_BdotN = laplace_fxd2_u_eval(
+                X_src,
+                X_trg_flat,
+                BdotN,
+                area_elem,
+                chunk_size=chunk_size,
+                target_chunk_size=target_chunk_size,
+            )
+            gradgradG_BdotN = jnp.asarray(gradgradG_BdotN).reshape((3, 3, ntrg))
+            return curl_single_layer_gradient(gradG_J) + gradgradG_BdotN
+
         if adaptive:
-            X_src, BdotN, J, area_elem = _offsurface_adapt_grid(
+            gradB = _offsurface_adapt_grid(
                 X_src,
                 BdotN,
                 J,
                 X_trg_flat,
+                gradient,
                 digits=digits,
                 max_Nt=max_Nt,
                 max_Np=max_Np,
@@ -1641,28 +1679,7 @@ class VirtualCasingJAX:
         else:
             dX = grad2d(X_src, X_src.shape[1], X_src.shape[2])
             _, area_elem = surf_normal_area_elem(dX, X_src)
-
-        gradG_J = laplace_fxd2_u_eval_vec(
-            X_src,
-            X_trg_flat,
-            J,
-            area_elem,
-            chunk_size=chunk_size,
-            target_chunk_size=target_chunk_size,
-        )
-        gradG_J = jnp.asarray(gradG_J).reshape((3, 3, 3, ntrg))
-
-        gradgradG_BdotN = laplace_fxd2_u_eval(
-            X_src,
-            X_trg_flat,
-            BdotN,
-            area_elem,
-            chunk_size=chunk_size,
-            target_chunk_size=target_chunk_size,
-        )
-        gradgradG_BdotN = jnp.asarray(gradgradG_BdotN).reshape((3, 3, ntrg))
-
-        gradB = curl_single_layer_gradient(gradG_J) + gradgradG_BdotN
+            gradB = gradient(X_src, BdotN, J, area_elem)
 
         if X_trg.ndim == 3:
             return gradB.reshape((3, 3, X_trg.shape[1], X_trg.shape[2]))
