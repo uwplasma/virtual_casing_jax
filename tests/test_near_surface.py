@@ -359,6 +359,38 @@ def test_no_targets_give_empty_arrays(field):
             field.B_and_derivatives_accurate_xyz(jnp.zeros(bad), order=order)
 
 
+def test_reverse_mode_shape_derivative_on_the_nodes_is_the_finite_difference():
+    """Stretch the surface and its on-node targets in z: the outside limit is smooth in the stretch."""
+    surface = _rotating_ellipse(NPHI, NTHETA, NFP)
+    points = jnp.asarray(_targets(1, 0.0, 0.0)[:2])
+
+    def f(eps):
+        stretch = jnp.array([1.0, 1.0, 1.0 + eps])
+        s = replace(surface, gamma=surface.gamma * stretch[:, None, None])
+        return jnp.sum(_field(s, 6).B_and_derivatives_accurate_xyz(points * stretch, order=0)[0][0])
+
+    h = 1e-4
+    fd, grad = float(f(h) - f(-h)) / (2 * h), float(jax.grad(f)(0.0))
+    # NaN before, and 0.7% off once finite while the height fit's line was held fixed
+    assert abs(grad - fd) <= 1e-5 * abs(fd), (grad, fd)
+
+
+@pytest.mark.parametrize("distance", (1e-3, 1e-2))
+def test_reverse_mode_shape_derivative_off_the_nodes_is_the_finite_difference(distance):
+    """Within the floor (1e-3 minor radii) and beyond it (1e-2)."""
+    surface = _rotating_ellipse(NPHI, NTHETA, NFP)
+    points = jnp.asarray(_targets(1, distance, 0.37)[:2])
+
+    def f(eps):
+        stretch = jnp.array([1.0, 1.0, 1.0 + eps])
+        s = replace(surface, gamma=surface.gamma * stretch[:, None, None])
+        return jnp.sum(_field(s, 6).B_and_derivatives_accurate_xyz(points * stretch, order=0)[0][0])
+
+    h = 1e-4
+    fd, grad = float(f(h) - f(-h)) / (2 * h), float(jax.grad(f)(0.0))
+    assert abs(grad - fd) <= 1e-5 * abs(fd), (grad, fd)
+
+
 @pytest.mark.parametrize("shift", (0.0, 0.37))
 def test_on_surface_targets_get_the_field_of_each_branch_sources(field, shift):
     """On the surface ``internal`` is the filament field and ``external`` the z-axis field."""
