@@ -1,5 +1,7 @@
 """virtual_casing_jax package."""
 
+from importlib.metadata import version as _version
+
 from . import surface_ops
 from .surface_ops import (
     complete_vec_field,
@@ -105,7 +107,10 @@ from .testdata import (
     magnetic_field_grad_data_offsurf,
 )
 
+__version__ = _version("virtual_casing_jax")
+
 __all__ = [
+    "__version__",
     "surface_ops",
     "complete_vec_field",
     "rotate_toroidal",
