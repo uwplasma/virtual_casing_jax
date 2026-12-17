@@ -26,7 +26,7 @@ import jax.numpy as jnp
 from .kernels import _laplace_fxd_u_from_r2, laplace_fxd_u, laplace_fxd2_u, biotsavart_fx_u, biotsavart_fxd_u, laplace_dx_u
 from .surface_ops import upsample, resample, grad2d, surf_normal_area_elem, normal_orientation
 from .singular_quadrature import precompute_singular, select_patch_dim, INTERP_ORDER
-from .utils import active_platform
+from .utils import active_platform, concrete_or_none, concrete_value
 
 def _grid_to_polar(precomp, ngrid, dtype):
     """Dense (npolar, ngrid) Lagrange interpolation from the patch grid to the polar nodes.
@@ -485,11 +485,33 @@ def computeB_offsurface_adaptive(
     target_chunk_size: int | None = None,
 ):
     """Adaptive off-surface evaluation matching ExtVacuumField logic."""
-    X_src, BdotN, J, area_elem = _offsurface_adapt_grid(
+    sign = 1.0 if ext else -1.0
+
+    def field(X_src, BdotN, J, area_elem):
+        gradG = laplace_fxd_u_eval(
+            X_src,
+            Xt,
+            BdotN,
+            area_elem,
+            chunk_size=chunk_size,
+            target_chunk_size=target_chunk_size,
+        )
+        bs = biotsavart_fx_u_eval(
+            X_src,
+            Xt,
+            J,
+            area_elem,
+            chunk_size=chunk_size,
+            target_chunk_size=target_chunk_size,
+        )
+        return sign * (gradG + bs)
+
+    return _offsurface_adapt_grid(
         X_src,
         BdotN,
         J,
         Xt,
+        field,
         digits=digits,
         max_Nt=max_Nt,
         max_Np=max_Np,
@@ -497,25 +519,6 @@ def computeB_offsurface_adaptive(
         chunk_size=chunk_size,
         target_chunk_size=target_chunk_size,
     )
-
-    sign = 1.0 if ext else -1.0
-    gradG = laplace_fxd_u_eval(
-        X_src,
-        Xt,
-        BdotN,
-        area_elem,
-        chunk_size=chunk_size,
-        target_chunk_size=target_chunk_size,
-    )
-    bs = biotsavart_fx_u_eval(
-        X_src,
-        Xt,
-        J,
-        area_elem,
-        chunk_size=chunk_size,
-        target_chunk_size=target_chunk_size,
-    )
-    return sign * (gradG + bs)
 
 
 def source_field_scale(BdotN, J):
@@ -805,6 +808,7 @@ def _offsurface_adapt_grid(
     BdotN,
     J,
     Xt,
+    evaluate,
     *,
     digits: int = 5,
     max_Nt: int = -1,
@@ -813,20 +817,27 @@ def _offsurface_adapt_grid(
     chunk_size: int = 1024,
     target_chunk_size: int | None = None,
 ):
-    """Upsample source grid until the double-layer self-test meets tolerance."""
+    """Upsample the source grid until the double-layer self-test meets tolerance.
+
+    Returns ``evaluate(X_src, BdotN, J, area_elem)`` on the first grid that
+    passes.  The level is a discrete choice taken from the primal self-test, so
+    the derivative is that grid's.  When the self-test has a value at trace time
+    (eager or under ``jax.grad``) the loop runs in Python and an exhausted budget
+    raises :class:`OffsurfaceConvergenceError`.  Under ``jax.jit`` or
+    ``jax.vmap`` each level is a ``lax.cond`` branch and only the selected one
+    runs; an exhausted budget returns NaN there, since it cannot raise.
+    """
     X_src = jnp.asarray(X_src)
     BdotN = jnp.asarray(BdotN)
     J = jnp.asarray(J)
     Xt = jnp.asarray(Xt)
-
-    nt = X_src.shape[1]
-    npol = X_src.shape[2]
     tol = 10.0 ** (-digits)
 
     if max_levels < 1:
         raise ValueError("max_levels must be at least 1")
 
-    for level in range(1, max_levels + 1):
+    def attempt(level, X_src, BdotN, J):
+        nt, npol = X_src.shape[1], X_src.shape[2]
         dX = grad2d(X_src, nt, npol)
         normal, area_elem = surf_normal_area_elem(dX, X_src)
 
@@ -843,37 +854,46 @@ def _offsurface_adapt_grid(
         U = jnp.asarray(U).reshape(-1)
         err = jnp.max(jnp.minimum(jnp.abs(1.0 + U), jnp.abs(U)))
 
-        if err <= tol:
-            return X_src, BdotN, J, area_elem
-
-        if level == max_levels:
-            raise OffsurfaceConvergenceError(
-                tolerance=tol,
-                achieved_error=float(err),
-                nt=nt,
-                npol=npol,
-                levels=level,
-            )
-
         nt2 = nt * 2
         np2 = npol * 2
         if max_Nt > 0:
             nt2 = min(nt2, max_Nt)
         if max_Np > 0:
             np2 = min(np2, max_Np)
-        if nt2 == nt and np2 == npol:
-            raise OffsurfaceConvergenceError(
-                tolerance=tol,
-                achieved_error=float(err),
-                nt=nt,
-                npol=npol,
-                levels=level,
+        last = level == max_levels or (nt2 == nt and np2 == npol)
+
+        def refine():
+            return attempt(
+                level + 1,
+                upsample(X_src, nt, npol, nt2, np2),
+                upsample(BdotN[None, ...], nt, npol, nt2, np2)[0],
+                upsample(J, nt, npol, nt2, np2),
             )
 
-        X_src = upsample(X_src, nt, npol, nt2, np2)
-        BdotN = upsample(BdotN[None, ...], nt, npol, nt2, np2)[0]
-        J = upsample(J, nt, npol, nt2, np2)
-        nt, npol = nt2, np2
+        def here():
+            return evaluate(X_src, BdotN, J, area_elem)
+
+        value = concrete_or_none(err)
+        if value is not None:
+            if value <= tol:
+                return here()
+            if last:
+                raise OffsurfaceConvergenceError(
+                    tolerance=tol,
+                    achieved_error=float(value),
+                    nt=nt,
+                    npol=npol,
+                    levels=level,
+                )
+            return refine()
+
+        converged = jax.lax.stop_gradient(err) <= tol
+        if last:
+            result = here()
+            return jnp.where(converged, result, jnp.full_like(result, jnp.nan))
+        return jax.lax.cond(converged, here, refine)
+
+    return attempt(1, X_src, BdotN, J)
 
 
 def _surface_cond(dX, nt: int, npol: int):
@@ -890,6 +910,21 @@ def _surface_cond(dX, nt: int, npol: int):
     amin = jnp.min(ratio)
     amax = jnp.max(ratio)
     return jnp.sqrt(amax / amin)
+
+
+def _patch_dim_from_geom(dX, nt: int, npol: int, digits: int):
+    """``patch_dim0`` from the primal surface condition; a discrete choice with no derivative."""
+    cond = concrete_value(_surface_cond(dX, nt, npol),
+                          "The patch size is chosen from the surface geometry, which has no value "
+                          "inside jax.jit or jax.vmap. Pass patch_dim0.")
+    return select_patch_dim(digits, float(cond))
+
+
+def _raw_orientation(dX, X):
+    """Sign of the raw ``d/dt x d/dp`` normals: a float when concrete, else a constant tracer."""
+    orient = jax.lax.stop_gradient(surf_normal_area_elem(dX, X, return_orientation=True)[2])
+    value = concrete_or_none(orient)
+    return orient if value is None else float(value)
 
 
 def _build_patch_indices(t_idx, p_idx, nt: int, npol: int, patch_dim0: int):
@@ -1024,9 +1059,7 @@ def laplace_fxd_u_eval_singular(
     )
 
     if patch_dim0 is None:
-        cond = _surface_cond(dX_src, nt, npol)
-        cond_val = float(cond)
-        patch_dim0 = select_patch_dim(digits, cond_val)
+        patch_dim0 = _patch_dim_from_geom(dX_src, nt, npol, digits)
     if rad_dim is None:
         rad_dim = int(patch_dim0 * 1.6)
 
@@ -1062,7 +1095,7 @@ def laplace_fxd_u_eval_singular(
 
     if orient is None:
         # orientation of the raw (d/dt x d/dp) normals, which the patch correction rebuilds
-        orient = float(surf_normal_area_elem(dX_src, X_src, return_orientation=True)[2])
+        orient = _raw_orientation(dX_src, X_src)
     invNt = 1.0 / nt
     invNp = 1.0 / npol
 
@@ -1239,9 +1272,7 @@ def laplace_dx_u_eval_singular(
     )
 
     if patch_dim0 is None:
-        cond = _surface_cond(dX_src, nt, npol)
-        cond_val = float(cond)
-        patch_dim0 = select_patch_dim(digits, cond_val)
+        patch_dim0 = _patch_dim_from_geom(dX_src, nt, npol, digits)
     if rad_dim is None:
         rad_dim = int(patch_dim0 * 1.6)
 
@@ -1272,7 +1303,7 @@ def laplace_dx_u_eval_singular(
 
     if orient is None:
         # `normal` is already flipped outward; the patch correction needs the raw orientation
-        orient = float(surf_normal_area_elem(dX_src, X_src, return_orientation=True)[2])
+        orient = _raw_orientation(dX_src, X_src)
     invNt = 1.0 / nt
     invNp = 1.0 / npol
 
@@ -1413,9 +1444,7 @@ def laplace_fxd2_u_eval_singular(
     )
 
     if patch_dim0 is None:
-        cond = _surface_cond(dX_src, nt, npol)
-        cond_val = float(cond)
-        patch_dim0 = select_patch_dim(digits, cond_val)
+        patch_dim0 = _patch_dim_from_geom(dX_src, nt, npol, digits)
     if rad_dim is None:
         rad_dim = int(patch_dim0 * 1.6)
 
@@ -1448,7 +1477,7 @@ def laplace_fxd2_u_eval_singular(
 
     if orient is None:
         # orientation of the raw (d/dt x d/dp) normals, which the patch correction rebuilds
-        orient = float(surf_normal_area_elem(dX_src, X_src, return_orientation=True)[2])
+        orient = _raw_orientation(dX_src, X_src)
     invNt = 1.0 / nt
     invNp = 1.0 / npol
 

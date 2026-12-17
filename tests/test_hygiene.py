@@ -117,3 +117,14 @@ def test_prose_is_clean():
 def test_prose_resumes_after_a_single_line_math_block():
     text = "Before math.\n$$x = 1$$\nAfter math."
     assert list(_prose_lines(text, rst=False)) == [(1, "Before math."), (3, "After math.")]
+
+
+def test_readme_throughput_is_the_measured_one():
+    """The numbers next to the speed figure are those of docs/speed.json."""
+    import json
+
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    speed = json.loads((ROOT / "docs" / "speed.json").read_text(encoding="utf-8"))
+    for device in speed.values():
+        for case in ("graded default, d/a=1.0", "graded default, d/a=0.01"):
+            assert f"{device[case]:.1f}" in readme, (case, device[case])

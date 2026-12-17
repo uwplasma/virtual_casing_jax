@@ -85,6 +85,72 @@ Test Categories
    - Off-surface adaptive ``GradB`` is validated against a finite-difference
      gradient of ``ComputeBOffSurf``.
 
+Accuracy Against An Exact Field
+-------------------------------
+
+The oracle of ``tests/test_offsurface_level_choice.py`` has a known answer on
+both sides: a surface with ``R0 = 1``, ``a = 0.3`` and ``nfp = 3``, carrying a
+circular filament on its axis (inside) and the current on the z axis
+(outside). The internal field on the surface is then the filament field, and
+the external field is the z-axis field. Errors are the maximum over the grid
+relative to the largest ``|B|`` on the surface, in float64 on a CPU. The
+internal and external limits agree to the digits shown.
+
+On the surface (``VirtualCasingJAX.compute_internal_B`` and
+``compute_external_B``, the quadrature grid chosen from ``digits``),
+``(nphi per period) x (ntheta)`` data:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Surface, data grid
+     - digits 3
+     - digits 6
+     - digits 9
+     - digits 12
+   * - Axisymmetric torus, 12 x 24
+     - 1.0e-5
+     - 1.7e-8
+     - 7.0e-10
+     - 5.3e-12
+   * - Axisymmetric torus, 32 x 64
+     - 3.4e-6
+     - 1.4e-8
+     - 3.4e-10
+     - 1.1e-11
+   * - Rotating ellipse (``delta = 0.08``), 12 x 24
+     - 4.3e-5
+     - 4.1e-5
+     - 4.1e-5
+     - 4.1e-5
+   * - Rotating ellipse, 16 x 32
+     - 6.0e-6
+     - 2.9e-6
+     - 2.9e-6
+     - 2.9e-6
+   * - Rotating ellipse, 24 x 48
+     - 3.6e-6
+     - 1.6e-8
+     - 1.5e-8
+     - 1.5e-8
+   * - Rotating ellipse, 32 x 64
+     - 2.7e-6
+     - 4.2e-10
+     - 1.4e-10
+     - 7.4e-11
+
+On the axisymmetric torus the error follows ``10**-digits`` to within a factor
+of ten. On the rotating ellipse it stops at a floor set by the resolution of
+the boundary data. This floor falls spectrally with the data grid (4e-5, 3e-6,
+1.5e-8 and 7e-11 on the four grids). Raising ``digits`` does not lower it, so
+sample the boundary field more finely instead.
+
+Next to the surface (``VirtualCasingExteriorField.B_and_derivatives_accurate_xyz``
+on 32 x 48 data, six targets per distance, digits 6 and 9), the error is
+1.6e-11 to 1.5e-10 at distances of 0.1, 0.01, 1e-3, 1e-4, 1e-6 and 0 minor
+radii on both sides. That is the data-resolution floor of this case. The
+returned error estimate, 1e-8 to 1e-7, bounds it.
+
 Tolerance Policy
 ----------------
 

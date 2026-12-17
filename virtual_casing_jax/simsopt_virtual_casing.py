@@ -70,7 +70,7 @@ class VirtualCasing:
         trgt_nphi=None,
         trgt_ntheta=None,
         use_stellsym=True,
-        digits=6,
+        digits=8,
         filename="auto",
     ):
         """

@@ -125,6 +125,8 @@ def _precompute_singular_host(
     patch_dtype=None,
     index_dtype=None,
 ):
+    if not 1 <= hedgehog_order <= 16:  # the hedgehog extrapolation has 16 nodes
+        raise ValueError(f"hedgehog_order must be between 1 and 16, got {hedgehog_order}")
     if pou_dtype is not None:
         pou_dtype = np.dtype(pou_dtype)
     if patch_dtype is not None:
