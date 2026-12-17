@@ -80,9 +80,12 @@ jobs:
           JAX_PLATFORMS: cpu
         run: python -m pytest -q tests/test_hygiene.py
 
+  # The coverage job runs a superset of these tests ("not large" against "not large and not
+  # reference") on every pull request, and nightly.yml runs Python 3.10 to 3.13, so this job
+  # runs on pushes to main and manual runs only.
   tests:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON || '"ubuntu-22.04"') || 'ubuntu-22.04' }}
     permissions:
       contents: read
