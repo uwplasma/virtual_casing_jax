@@ -786,8 +786,9 @@ class VirtualCasingExteriorField:
         spectrum of the field data at the edge of what they resolve, whichever
         is largest).  ``jvp``,
         ``grad`` and ``jacfwd`` through the targets and the field data agree with
-        the returned derivatives.  A target on the surface returns the outside
-        limit.
+        the returned derivatives.  A target on the surface returns the limit
+        from the side free of the branch's sources: outside for ``internal``,
+        inside for ``external``, so both are the fields of their sources there.
         """
         branch = self.config.branch if branch is None else branch
         if branch not in ("internal", "external"):
@@ -824,7 +825,7 @@ class VirtualCasingExteriorField:
         direct = jnp.max(jnp.stack(estimates), axis=0)
         # ``not (x <= tol)`` sends a NaN estimate to the graded rule
         needs = jax.lax.stop_gradient(~(direct <= tol) | on_node)
-        values, graded = self._graded(flat, needs, order, reference, extent)
+        values, graded = self._graded(flat, needs, order, reference, extent, inside=branch == "external")
         sign = 1.0 if branch == "internal" else -1.0
         leading = points.shape[:-1]
         merged = tuple(
@@ -832,7 +833,7 @@ class VirtualCasingExteriorField:
             for v, c in zip(values, closed))
         return merged, jnp.where(needs, graded, direct).reshape(leading)
 
-    def _graded(self, points, active, order, reference, extent):
+    def _graded(self, points, active, order, reference, extent, inside=False):
         """Graded-rule ``B`` and derivatives to ``order`` at the ``active`` targets, and an estimate.
 
         Each target gets its own quadrature (see :func:`_graded_sources`) about
@@ -842,7 +843,7 @@ class VirtualCasingExteriorField:
         evaluated at three heights above that distance and the jets are fitted by a
         polynomial in the height through those values and their height derivatives,
         along the normal, from the same side; the exterior and interior fields are
-        analytic up to the surface, so the outside limit is what a target on it
+        analytic up to the surface, so the outside limit (inside with ``inside``) is what a target on it
         returns.  The estimate is the difference from the same rule on every
         second node, or the larger of that and the field's spectrum at the edge
         of what the samples resolve.  Within the floor the derivatives count too,
@@ -874,8 +875,12 @@ class VirtualCasingExteriorField:
             normal = normal / jnp.linalg.norm(normal)
             height = (x - foot) @ normal
             distance = jnp.maximum(jnp.abs(height), floor)
-            # a target on the surface, to rounding, counts as outside
-            side = jnp.where(height < -1.0e-10 * extent, -distance, distance)
+            # a target on the surface, to rounding, counts as outside, or inside for the external branch,
+            # whose sources are outside: there the outside limit would be minus the internal field
+            if inside:
+                side = jnp.where(height > 1.0e-10 * extent, distance, -distance)
+            else:
+                side = jnp.where(height < -1.0e-10 * extent, -distance, distance)
             return jnp.abs(height) < floor, angles, distance, (side - height) * normal
 
         def rule(n, k, continued):

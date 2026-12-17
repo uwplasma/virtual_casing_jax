@@ -12,7 +12,7 @@ twice (a fine and a coarse level of the closed-form sums) and routes it:
 * otherwise the target gets its own quadrature, graded about its nearest point on the surface
   (``graded_nodes``, default at least ``256 x 512``), and within ``1e-3`` of the half-extent the
   jets are fitted along the normal from heights above that distance, so a target on the surface returns
-  the limit from outside.
+  the limit from outside (from inside for ``branch="external"``).
 
 .. image:: readme_near_surface.png
    :alt: Error against distance to the surface, the default against the closed-form schedule alone.
@@ -52,7 +52,7 @@ Choosing the options
   ``(192, 384)``, reach ``3e-10`` (the data limit) with the default ``(256, 512)``, and gain nothing from
   ``(384, 768)`` or ``(512, 1024)``, which cost two and three times as much (1.3 ms per target on a GPU
   at the default). Farther than ``1e-2`` all of them agree.
-* Targets exactly on the surface return the limit from outside. For the on-surface limits from both sides
+* Targets exactly on the surface return the limit from outside, or from inside for ``branch="external"``. For the on-surface limits from both sides
   use the ``VirtualCasingJAX`` operators (:doc:`tutorial_density_contract`).
 * Accuracy and jump across the surface:
 
