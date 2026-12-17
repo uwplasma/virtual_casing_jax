@@ -197,3 +197,29 @@ def test_selected_grid_divides_into_the_targets_of_every_field_period_for_half_p
     vc.setup(3, nfp, True, nt, npol, X, 2 * nt, npol, 2 * nt, npol)
     quad_nt, quad_np = vc._select_quad_sizes(3)
     assert quad_nt % (vc.nfp_eff * vc.trg_nt) == 0 and quad_np % vc.trg_np == 0
+
+
+@pytest.mark.parametrize("first_error", [0.5, 1.0, 2.0, float("nan")])
+def test_grid_selection_refines_a_first_grid_without_a_correct_digit(monkeypatch, first_error):
+    """An error of 1 or more, or NaN, left the grid unrefined; near 1 it blew the grid up."""
+    import math
+
+    import virtual_casing_jax.virtual_casing as module
+    from virtual_casing_jax import SurfType, VirtualCasingTestData
+
+    nfp, nt, npol = 5, 10, 20
+    X = VirtualCasingTestData.surface_coordinates(nfp, True, nt, npol, SurfType.W7X_)
+    vc = VirtualCasingJAX()
+    vc.setup(3, nfp, True, nt, npol, X, 2 * nt, npol, 2 * nt, npol)
+    grids, errors = [], iter([first_error, 0.0])
+
+    def layer(quad_coord, *args, **kwargs):
+        grids.append(quad_coord.shape[1] * quad_coord.shape[2])
+        return jnp.zeros((4, 3, 1, 1))
+
+    half = 0.5 * jnp.full((3, 1, 1), 1.0 / math.sqrt(3.0))
+    monkeypatch.setattr(module, "laplace_fxd_u_eval_singular", layer)
+    monkeypatch.setattr(module, "curl_single_layer_gradient", lambda g: half + next(errors) * jnp.eye(3)[0][:, None, None])
+    vc._select_quad_sizes(3)
+    # one step of at most digits + 1 = 4 in each direction, with rounding to the target grid
+    assert len(grids) == 2 and grids[0] < grids[1] <= 25 * grids[0]

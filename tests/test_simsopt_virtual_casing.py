@@ -556,3 +556,13 @@ def test_from_vmec_lasym_wout():
     Bn = np.sum(vc.B_total * vc.unit_normal, axis=-1)
     assert np.abs(Bn).max() < 1e-12 * np.linalg.norm(vc.B_total, axis=-1).max()
     assert np.all(np.isfinite(vc.B_external_normal))
+
+
+def test_from_vmec_defaults_match_simsopt():
+    """The drop-in class keeps SIMSOPT's defaults, ``digits=8`` among them."""
+    import inspect
+
+    params = inspect.signature(VirtualCasing.from_vmec).parameters
+    defaults = {k: p.default for k, p in params.items() if p.default is not inspect.Parameter.empty}
+    assert defaults == {"src_ntheta": None, "trgt_nphi": None, "trgt_ntheta": None,
+                        "use_stellsym": True, "digits": 8, "filename": "auto"}

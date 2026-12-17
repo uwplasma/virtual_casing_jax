@@ -798,7 +798,15 @@ class VirtualCasingExteriorField:
         order = int(order)
         route = order if route_order is None else int(route_order)
         points = jnp.asarray(xyz)
+        if points.ndim == 0 or points.shape[-1] != 3:
+            raise ValueError(f"xyz must have shape (..., 3), got {points.shape}")
         flat = points.reshape((-1, 3)).astype(self.gamma.dtype)
+        if flat.shape[0] == 0:  # no targets: the batching below cannot size itself from nothing
+            from .derivative_kernels import MAX_DERIVATIVE_ORDER
+            if not 0 <= order <= MAX_DERIVATIVE_ORDER:
+                raise ValueError(f"order must be 0..{MAX_DERIVATIVE_ORDER}, got {order}")
+            return (tuple(jnp.zeros(points.shape[:-1] + (3,) * (k + 1), flat.dtype) for k in range(order + 1)),
+                    jnp.zeros(points.shape[:-1], flat.dtype))
         nodes = self.level_sources(fine)[0]
         reference = jnp.sqrt(jnp.mean(jnp.sum(self.B_total**2, axis=0)))
         extent = jnp.min(jnp.ptp(nodes, axis=0)) / 2.0
@@ -993,10 +1001,13 @@ class VirtualCasingExteriorField:
 
         Surface data are replicated while the independent target axis is
         partitioned. A single-device process follows :meth:`B_xyz` directly.
+        Traced targets or surface data are assembled with ``jnp`` so the result
+        stays differentiable.
         """
-        # Stage target coordinates through host memory so systems without
+        # Stage concrete target coordinates through host memory so systems without
         # GPU peer-to-peer copies still transfer the correct shard to each device.
-        points = np.asarray(xyz)
+        xp = jnp if isinstance(xyz, jax.core.Tracer) else np
+        points = xp.asarray(xyz)
         if points.ndim != 2 or points.shape[1] != 3:
             raise ValueError(f"xyz must have shape (n, 3), got {points.shape}")
         devices = tuple(jax.devices() if devices is None else devices)
@@ -1008,7 +1019,7 @@ class VirtualCasingExteriorField:
         original_size = points.shape[0]
         padding = (-original_size) % len(devices)
         if padding:
-            points = np.pad(points, ((0, padding), (0, 0)), mode="edge")
+            points = xp.pad(points, ((0, padding), (0, 0)), mode="edge")
         local_size = points.shape[0] // len(devices)
         key = (tuple((device.platform, device.id) for device in devices), local_size)
         compiled = self._sharded_cache.get(key)
@@ -1021,8 +1032,11 @@ class VirtualCasingExteriorField:
             self._sharded_cache[key] = compiled
         function, sharding = compiled
         mapped = function(points.reshape((len(devices), local_size, 3)))
-        shards = [shard.data.reshape((local_size, 3)) for shard in mapped.addressable_shards]
-        result = jax.make_array_from_single_device_arrays(points.shape, sharding, shards)
+        if isinstance(mapped, jax.core.Tracer):
+            result = mapped.reshape(points.shape)
+        else:
+            shards = [shard.data.reshape((local_size, 3)) for shard in mapped.addressable_shards]
+            result = jax.make_array_from_single_device_arrays(points.shape, sharding, shards)
         return result[:original_size] if padding else result
 
     def gradB_plasma_xyz(self, xyz, *, branch: Branch | None = None):
