@@ -45,6 +45,22 @@ def test_order_zero_reproduces_the_schedule(setup):
     np.testing.assert_allclose(closed, expected, rtol=1e-12, atol=1e-14)
 
 
+def test_external_closed_forms_follow_config_and_accurate_override(setup):
+    surface, field, points = setup
+    single = _field(surface, 6, (field.schedule_levels[-1],))
+    external = type(single)(single.surface_data, replace(single.config, branch="external"))
+    jets = external.B_and_derivatives_xyz(points, order=3)
+    np.testing.assert_allclose(jets[0], external.B_plasma_xyz(points), rtol=1e-12, atol=1e-14)
+    for got, raw in zip(jets, single.B_and_derivatives_xyz(points, order=3)):
+        np.testing.assert_allclose(got, -raw, rtol=1e-12, atol=1e-14)
+    external = type(field)(field.surface_data, replace(field.config, branch="external"))
+    for branch, sign in ((None, 1), ("internal", -1)):
+        direct, _ = external.B_and_derivatives_accurate_xyz(
+            points, order=1, tol=1e6, branch=branch)
+        for got, expected in zip(direct, jets):
+            np.testing.assert_allclose(got, sign * expected, rtol=1e-12, atol=1e-14)
+
+
 @pytest.mark.parametrize("order", range(1, MAX_DERIVATIVE_ORDER + 1))
 def test_closed_forms_match_nested_jacfwd(setup, order):
     surface, field, points = setup

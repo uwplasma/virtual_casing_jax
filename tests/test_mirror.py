@@ -69,7 +69,8 @@ def test_far_and_near_values_and_gradients(cylinder):
 
 def test_inside_branch_returns_external_sources(cylinder):
     field, inner, outer = cylinder
-    pts = jnp.array([[0.3, 0.1, 0.2], [0.7, 0.0, 0.5], [0.0, 0.0, 0.9], [1 - 1e-3, 0, 0.2], [0.5, 0, 1 - 1e-3]])
+    pts = jnp.array([[0.3, 0.1, 0.2], [0.7, 0.0, 0.5], [0.0, 0.0, 0.9], [1 - 1e-3, 0, 0.2], [0.5, 0, 1 - 1e-3],
+                     [1.0, 0, 0.2], [0.5, 0, 1.0], [0.5, 0, -1.0]])
     (v, g), _ = field.B_and_derivatives_xyz(pts, order=1, branch="external")
     s = scale(inner, jnp.array([[1.3, 0.4, 0.9]]))
     assert np.abs(v - jax.vmap(outer)(pts)).max() / s < 1e-6
