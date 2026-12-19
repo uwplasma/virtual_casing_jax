@@ -123,7 +123,8 @@ class MirrorExteriorField:
     The total field ``B`` on the surface, including the through-flux ``B . n`` of the caps, determines
     the field ``V`` of the sources inside outside the surface (``branch="internal"``, the default) and,
     with its sign reversed, the field of the sources outside inside it (``branch="external"``); the two
-    sum to ``B`` on the surface.  ``V`` is the outside limit on the surface.
+    sum to ``B`` on the surface.  On the surface the internal branch takes the outside limit
+    and the external branch the inside limit.
 
     ``nodes = (q, n)``: Gauss-Legendre points per graded panel and ``v`` nodes of the graded rule;
     ``plain_nodes = (q, n)``: points per patch of the plain rule used far from the surface.
@@ -185,7 +186,10 @@ class MirrorExteriorField:
             normal = jnp.cross(x_u, x_v) / jnp.linalg.norm(jnp.cross(x_u, x_v))
             height = offset @ normal
             close = jnp.stack([f[1] for f in found]).min() < floor
-            side = jnp.where(height < -1.0e-10 * extent, -1.0, 1.0)
+            if branch == "external":
+                side = jnp.where(height > 1.0e-10 * extent, 1.0, -1.0)
+            else:
+                side = jnp.where(height < -1.0e-10 * extent, -1.0, 1.0)
             lift = jax.lax.stop_gradient(jnp.where(close, (side * floor - height) * normal, 0.0))
             moved = x + lift
             found = [locate(p, c, moved) for p, c in zip(self.panels, clouds)]

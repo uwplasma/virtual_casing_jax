@@ -741,6 +741,7 @@ class VirtualCasingExteriorField:
     def B_and_derivatives_xyz(self, xyz, *, order=0, level=None, source_chunk=4096):
         """``B`` and its spatial derivatives at ``xyz``, from the closed forms.
 
+        The sign follows ``config.branch`` at every order.
         One traversal of the source sum returns every order up to ``order``,
         where nesting ``jacfwd`` over :meth:`B_plasma_xyz` costs one traversal
         per order and differentiates the quadrature rather than the field.
@@ -748,6 +749,11 @@ class VirtualCasingExteriorField:
         Returns a tuple of ``order + 1`` arrays, the ``k``-th with shape
         ``xyz.shape[:-1] + (3,) * (k + 1)``.
         """
+        values = self._layer_jets(xyz, order, level, source_chunk)
+        return values if self.config.branch == "internal" else tuple(-v for v in values)
+
+    def _layer_jets(self, xyz, order, level, source_chunk=4096):
+        """Raw layer derivatives before applying the requested branch sign."""
         from .derivative_kernels import layer_derivatives
 
         points = jnp.asarray(xyz)
@@ -817,8 +823,8 @@ class VirtualCasingExteriorField:
                            flat, batch_size=64)
         on_node = gap2 < (1.0e-12 * extent) ** 2
         safe = jnp.where(on_node[:, None], flat + extent, flat)
-        closed = self.B_and_derivatives_xyz(safe, order=order)
-        rough = self.B_and_derivatives_xyz(safe, order=order, level=coarse)
+        closed = self._layer_jets(safe, order, fine)
+        rough = self._layer_jets(safe, order, coarse)
         estimates = [_ROUTE_FACTOR * (extent**k * jnp.max(jnp.abs((a - b).reshape(len(flat), -1)), axis=1)
                                       / reference) ** 2 / 100.0**k
                      for k, (a, b) in enumerate(zip(closed[:route + 1], rough[:route + 1]))]
