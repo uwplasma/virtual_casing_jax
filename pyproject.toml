@@ -44,6 +44,9 @@ markers = [
   "reference: comparisons with archived upstream reference data",
 ]
 
+[tool.coverage.run]
+branch = true
+
 [tool.coverage.report]
 fail_under = 95
 show_missing = true
