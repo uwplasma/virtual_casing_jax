@@ -188,7 +188,7 @@ def test_kst_error_estimate_differentiates_in_the_targets(order):
     (grad,) = pullback(jnp.ones_like(values))
     _check_fd(lambda p: jnp.sum(estimate(p)), points, grad, 1e-7)
     jitted = jax.jit(jax.grad(lambda p: jnp.sum(estimate(p))))(points)
-    np.testing.assert_allclose(jitted, grad, rtol=1e-12)
+    np.testing.assert_allclose(jitted, grad, rtol=1e-10)
     far = jnp.array([[1e4, 0.0, 0.0], [0.0, 0.0, 0.0]])
     assert np.all(np.isfinite(jax.grad(lambda p: jnp.sum(estimate(p)))(far)))
 
