@@ -79,3 +79,31 @@ def test_columns_match_the_exact_field_of_a_moved_loop():
     _, fixed = compute_internal_B_jvp_columns_functional(x0, b0, dX[:1], **setup)
     _, zero = compute_internal_B_jvp_columns_functional(x0, b0, dX[:1], 0 * dB[:1], **setup)
     np.testing.assert_array_equal(fixed, zero)
+
+
+@pytest.mark.parametrize("half_period", [False, True])
+@pytest.mark.parametrize("columns", [compute_internal_B_jvp_columns_functional,
+                                     compute_external_B_jvp_columns_functional])
+@pytest.mark.parametrize("options", [dict(patch_dtype="float32"), dict(pou_dtype="float32")])
+def test_scaling_the_surface_keeps_the_field_in_mixed_precision(half_period, columns, options):
+    nt, npol = 6, 12
+    phi = (jnp.arange(nt) + 0.5 * half_period) * jnp.pi / (nt * (1 + half_period))
+    X = surface(2 * jnp.pi * jnp.arange(npol)[None] / npol, phi[:, None], 0.0)
+    B0 = jnp.moveaxis(field(X, 0.0), -1, 0)
+    X = jnp.moveaxis(X, -1, 0)
+    setup = _case(2, half_period, nt, npol, 3, X)
+    _, columns_of_scaling = columns(X, B0, X[None], interp_block_size=64, chunk_size=64, **options, **setup)
+    assert np.max(np.abs(columns_of_scaling)) < 1e-12 * np.max(np.abs(B0))
+
+
+@pytest.mark.parametrize("quad", [(26, 24), (24, 25)])
+@pytest.mark.parametrize("function", [compute_internal_B_functional, compute_internal_B_jvp_columns_functional,
+                                      compute_external_B_jvp_columns_functional])
+def test_a_quadrature_grid_without_the_targets_is_refused(quad, function):
+    nt, npol = 6, 12
+    X = surface(2 * jnp.pi * jnp.arange(npol)[None] / npol, jnp.arange(nt)[:, None] * jnp.pi / nt, 0.0)
+    B0, X = jnp.moveaxis(field(X, 0.0), -1, 0), jnp.moveaxis(X, -1, 0)
+    setup = _case(2, False, nt, npol, 3, X) | dict(quad_nt=quad[0], quad_np=quad[1])
+    tangents = () if function is compute_internal_B_functional else (X[None],)
+    with pytest.raises(ValueError, match="must be divisible by"):
+        function(X, B0, *tangents, **setup)

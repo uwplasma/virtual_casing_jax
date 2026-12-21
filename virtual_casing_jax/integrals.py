@@ -139,6 +139,15 @@ def _regular_block_reduce(
     return jax.lax.slice_in_dim(out, 0, ntrg, axis=target_axis)
 
 
+def _target_strides(quad_nt: int, quad_np: int, trg_nt: int, trg_np: int, nfp: int):
+    """Quadrature nodes per target spacing in each angle; the targets must be nodes of the quadrature grid."""
+    if quad_nt % (nfp * trg_nt) != 0:
+        raise ValueError("quad_nt must be divisible by nfp*trg_nt")
+    if quad_np % trg_np != 0:
+        raise ValueError("quad_np must be divisible by trg_np")
+    return quad_nt // (nfp * trg_nt), quad_np // trg_np
+
+
 def field_period_target_coords(X_quad, trg_nt: int, trg_np: int, nfp: int):
     """Select target coordinates used by FieldPeriodBIOp.
 
@@ -148,12 +157,7 @@ def field_period_target_coords(X_quad, trg_nt: int, trg_np: int, nfp: int):
     X_quad = jnp.asarray(X_quad)
     quad_nt = X_quad.shape[1]
     quad_np = X_quad.shape[2]
-    if quad_nt % (nfp * trg_nt) != 0:
-        raise ValueError("quad_nt must be divisible by nfp*trg_nt")
-    if quad_np % trg_np != 0:
-        raise ValueError("quad_np must be divisible by trg_np")
-    skip_nt = quad_nt // (nfp * trg_nt)
-    skip_np = quad_np // trg_np
+    skip_nt, skip_np = _target_strides(quad_nt, quad_np, trg_nt, trg_np, nfp)
     X_trg_full = X_quad[:, ::skip_nt, ::skip_np]
     return X_trg_full[:, :trg_nt, :]
 

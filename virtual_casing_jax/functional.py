@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -44,6 +45,7 @@ from .integrals import (
     _build_patch_indices,
     _fxd_u_patch_correction,
     _surface_cond,
+    _target_strides,
     select_patch_dim,
 )
 from .kernels import laplace_fxd2_u, laplace_fxd_u
@@ -167,8 +169,7 @@ def build_quad_setup(surface_coord, quad_nt: int, quad_np: int, *, orient: float
 
 def build_patch_idx(quad_nt: int, quad_np: int, trg_nt: int, trg_np: int, nfp_eff: int, patch_dim0: int):
     """Build patch indices for singular quadrature."""
-    skip_nt = quad_nt // (nfp_eff * trg_nt)
-    skip_np = quad_np // trg_np
+    skip_nt, skip_np = _target_strides(quad_nt, quad_np, trg_nt, trg_np, nfp_eff)
     t_idx = jnp.arange(trg_nt) * skip_nt
     p_idx = jnp.arange(trg_np) * skip_np
     tt, pp = jnp.meshgrid(t_idx, p_idx, indexing="ij")
@@ -285,6 +286,7 @@ def _complete_b0(B0, nfp: int, half_period: bool, src_nt: int, src_np: int, dthe
 def _quad_geometry(X, *, digits, nfp, half_period, surf_nt, surf_np, trg_nt, trg_np, quad_nt, quad_np,
                    patch_dim0=None, patch_idx=None, orient=None):
     surface_coord, nfp_eff = build_surface_coord(X, nfp, half_period, surf_nt, surf_np, trg_nt)
+    _target_strides(quad_nt, quad_np, trg_nt, trg_np, nfp_eff)
     quad_coord, dX, normal, _, orient = build_quad_setup(surface_coord, quad_nt, quad_np, orient=orient)
     if patch_dim0 is None:
         patch_dim0 = select_patch_dim_from_geom(dX, quad_nt, quad_np, digits)
@@ -452,17 +454,28 @@ def compute_external_B_normal_functional(
 
 def _B_jvp_columns(X, B0, X_tangents, B0_tangents, *, sign, digits, nfp, half_period, surf_nt, surf_np, src_nt,
                    src_np, trg_nt, trg_np, quad_nt, quad_np, patch_dim0=None, patch_idx=None, orient=None,
-                   pou_dtype=None, patch_dtype=None, interp_block_size="auto"):
+                   pou_dtype=None, patch_dtype=None, interp_block_size="auto", chunk_size="auto",
+                   target_chunk_size="auto", remat=None):
     """Signed on-surface B and its derivative along every tangent.
 
     A target's field has three components, so three reverse passes give its derivative in all the
     source values.  They are formed once per target and multiplied by all the tangents: the kernels
-    are not evaluated again for each tangent.
+    are not evaluated again for each tangent.  Below float64 the rows would round before they meet
+    the tangents and lose their cancellations, so there forward mode takes one tangent at a time.
     """
     X, B0, X_tangents = jnp.asarray(X), jnp.asarray(B0), jnp.asarray(X_tangents)
     ncols = X_tangents.shape[0]
     B0_tangents = (jnp.zeros((ncols,) + B0.shape, B0.dtype) if B0_tangents is None
                    else jnp.asarray(B0_tangents))
+    if not X.dtype == B0.dtype == (_resolve_patch_dtype(patch_dtype, B0.dtype) or B0.dtype) == jnp.float64:
+        field = partial(
+            _compute_B_signed, sign=sign, digits=digits, nfp=nfp, half_period=half_period, surf_nt=surf_nt,
+            surf_np=surf_np, src_nt=src_nt, src_np=src_np, trg_nt=trg_nt, trg_np=trg_np, quad_nt=quad_nt,
+            quad_np=quad_np, patch_dim0=patch_dim0, patch_idx=patch_idx, orient=orient, pou_dtype=pou_dtype,
+            patch_dtype=patch_dtype, interp_block_size=interp_block_size, chunk_size=chunk_size,
+            target_chunk_size=target_chunk_size, remat=remat)
+        columns = jax.lax.map(lambda t: jax.jvp(field, (X, B0), t)[1], (X_tangents, B0_tangents))
+        return field(X, B0), columns
     grid = dict(nfp=nfp, half_period=half_period, trg_nt=trg_nt)
     *_, orient, nfp_eff, patch_dim0, patch_idx = _quad_geometry(
         X, digits=digits, surf_nt=surf_nt, surf_np=surf_np, trg_np=trg_np, quad_nt=quad_nt, quad_np=quad_np,
@@ -557,22 +570,23 @@ def compute_external_B_jvp_columns_functional(
     the magnetic-field input is held fixed.  The returned tangent array has
     shape ``(ncols, 3, trg_nt, trg_np)``.
 
-    Three reverse passes per target serve every tangent, so the cost hardly
-    grows with ``ncols``.  Targets are batched by memory: ``chunk_size``,
-    ``target_chunk_size`` and ``remat`` have no effect.
+    In float64, three reverse passes per target serve every tangent, so the cost
+    hardly grows with ``ncols``.  Targets are then batched by memory:
+    ``chunk_size``, ``target_chunk_size`` and ``remat`` act only in lower
+    precision, where the tangents are taken one at a time.
     """
     return _B_jvp_columns(
         X, B0, X_tangents, B0_tangents, sign=1.0, digits=digits, nfp=nfp, half_period=half_period, surf_nt=surf_nt,
         surf_np=surf_np, src_nt=src_nt, src_np=src_np, trg_nt=trg_nt, trg_np=trg_np, quad_nt=quad_nt, quad_np=quad_np,
         patch_dim0=patch_dim0, patch_idx=patch_idx, orient=orient, pou_dtype=pou_dtype, patch_dtype=patch_dtype,
-        interp_block_size=interp_block_size)
+        interp_block_size=interp_block_size, chunk_size=chunk_size, target_chunk_size=target_chunk_size, remat=remat)
 
 
 def compute_internal_B_jvp_columns_functional(X, B0, X_tangents, B0_tangents=None, **setup):
     """Return Bint and its derivative along many tangents.
 
-    ``setup`` takes the grid, plan and precision keywords of :func:`compute_internal_B_functional`; the
-    tangents and the cost are as in :func:`compute_external_B_jvp_columns_functional`.
+    The tangents, the cost and the keywords ``setup`` are those of
+    :func:`compute_external_B_jvp_columns_functional`.
     """
     return _B_jvp_columns(X, B0, X_tangents, B0_tangents, sign=-1.0, **setup)
 
