@@ -157,7 +157,10 @@ target. The gathers interpolate the densities to the polar nodes with the same
 per density and target. At patch half-width 32 that is a 4225 x 5202 product
 against 144 x 5202. Both are the same sum up to rounding. The interpolation
 weights for the densities stay in the target dtype, so ``patch_dtype`` rounds
-only the patch geometry in either mode.
+only the patch geometry in either mode. The densities are always gathered in
+blocks, of 64 polar nodes with ``interp_block_size=None``. When the targets and
+``pou_dtype`` are both float32 the gathers keep the dense product for this
+part, since it is the faster one there.
 
 Target-Scan Fusion
 ~~~~~~~~~~~~~~~~~~

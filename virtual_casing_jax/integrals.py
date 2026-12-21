@@ -42,14 +42,19 @@ def _grid_to_polar(precomp, ngrid, dtype):
     return jnp.zeros((precomp.npolar, ngrid), w.dtype).at[rows, cols].add(w).astype(dtype)
 
 
+#: Polar nodes per block of the densities' gather when ``interp_block_size`` is None.
+_DENSITY_BLOCK = 64
+
+
 def _polar_maps(precomp, ngrid, dtype, interp_block_size):
     """How the polar nodes' part of the correction reaches the densities: ``(G2P, density_precomp)``.
 
     With the dense interpolation, ``G2P`` maps the polar kernel onto the patch grid by one matrix product.  With the
     gathers there is no dense matrix: the densities are interpolated to the polar nodes instead
     (:func:`_polar_densities`), with the weights in ``dtype``, so a reduced ``patch_dtype`` rounds only the patch
-    geometry, as in the dense product."""
-    if interp_block_size == "dense":  # resolved: None, "dense" or an int
+    geometry, as in the dense product.  A sum all in float32 keeps the product, which is faster there."""
+    single = jnp.promote_types(dtype, precomp.Ppou.dtype) == jnp.float32
+    if interp_block_size == "dense" or single:  # resolved: None, "dense" or an int
         return _grid_to_polar(precomp, ngrid, dtype), None
     if precomp.M_G2P.dtype == dtype:
         return None, precomp
@@ -61,9 +66,11 @@ def _polar_densities(GiF, density_precomp, interp_block_size):
     stencils.  The polar nodes then join the grid nodes in the correction's sum: ``GiF . (G2P^T MPolar)`` is
     ``interp(GiF) . MPolar``, the same sum in exact arithmetic.  The dense form costs ``Ngrid * Npolar`` per kernel
     component and target (a 4225 x 5202 matrix at patch half-width 32); this one costs ``144 * Npolar`` per density
-    and uses gathers only."""
+    and uses gathers only.  They always run in blocks: gathered at once they would hold ``144 * Npolar`` values per
+    density and target."""
     lead = GiF.shape[:-1]
-    FP = _interp_patch_any(GiF.reshape((-1, GiF.shape[-1])), density_precomp, interp_block_size, None)
+    block = _DENSITY_BLOCK if interp_block_size is None else interp_block_size
+    FP = _interp_patch_blocked(GiF.reshape((-1, GiF.shape[-1])), density_precomp, block)
     return FP.reshape(lead + FP.shape[-1:]).astype(GiF.dtype)
 
 
