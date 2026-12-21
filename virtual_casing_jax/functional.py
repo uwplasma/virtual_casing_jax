@@ -56,6 +56,9 @@ _CURL_PLUS_GRAD = np.zeros((3, 3, 4))
 for _i in range(3):
     _j, _k = (_i + 1) % 3, (_i + 2) % 3
     _CURL_PLUS_GRAD[_i, _j, _k], _CURL_PLUS_GRAD[_i, _k, _j], _CURL_PLUS_GRAD[_i, _i, 3] = 1.0, -1.0, 1.0
+#: Up to this many tangents, pushing them through one linearization costs about as much as the rows of
+#: :func:`_B_jvp_columns` or less: the two cost the same at about 4 tangents on a CPU and 5 on a GPU.
+_FORWARD_COLUMNS = 4
 #: Memory, in bytes, of one batch of targets in :func:`_B_jvp_columns`.
 _JVP_BATCH_BYTES = 2**28
 
@@ -460,20 +463,25 @@ def _B_jvp_columns(X, B0, X_tangents, B0_tangents, *, sign, digits, nfp, half_pe
 
     A target's field has three components, so three reverse passes give its derivative in all the
     source values.  They are formed once per target and multiplied by all the tangents: the kernels
-    are not evaluated again for each tangent.  Below float64 the rows would round before they meet
-    the tangents and lose their cancellations, so there forward mode takes one tangent at a time.
+    are not evaluated again for each tangent.  A few tangents go through one linearization of the
+    field instead.  Below float64 both would round before they meet the tangents and lose their
+    cancellations, so there forward mode takes one tangent at a time.
     """
     X, B0, X_tangents = jnp.asarray(X), jnp.asarray(B0), jnp.asarray(X_tangents)
     ncols = X_tangents.shape[0]
     B0_tangents = (jnp.zeros((ncols,) + B0.shape, B0.dtype) if B0_tangents is None
                    else jnp.asarray(B0_tangents))
-    if not X.dtype == B0.dtype == (_resolve_patch_dtype(patch_dtype, B0.dtype) or B0.dtype) == jnp.float64:
+    double = X.dtype == B0.dtype == (_resolve_patch_dtype(patch_dtype, B0.dtype) or B0.dtype) == jnp.float64
+    if ncols <= _FORWARD_COLUMNS or not double:
         field = partial(
             _compute_B_signed, sign=sign, digits=digits, nfp=nfp, half_period=half_period, surf_nt=surf_nt,
             surf_np=surf_np, src_nt=src_nt, src_np=src_np, trg_nt=trg_nt, trg_np=trg_np, quad_nt=quad_nt,
             quad_np=quad_np, patch_dim0=patch_dim0, patch_idx=patch_idx, orient=orient, pou_dtype=pou_dtype,
             patch_dtype=patch_dtype, interp_block_size=interp_block_size, chunk_size=chunk_size,
             target_chunk_size=target_chunk_size, remat=remat)
+        if double:
+            B, push = jax.linearize(field, X, B0)
+            return B, jax.vmap(push)(X_tangents, B0_tangents)
         columns = jax.lax.map(lambda t: jax.jvp(field, (X, B0), t)[1], (X_tangents, B0_tangents))
         return field(X, B0), columns
     grid = dict(nfp=nfp, half_period=half_period, trg_nt=trg_nt)
@@ -570,10 +578,10 @@ def compute_external_B_jvp_columns_functional(
     the magnetic-field input is held fixed.  The returned tangent array has
     shape ``(ncols, 3, trg_nt, trg_np)``.
 
-    In float64, three reverse passes per target serve every tangent, so the cost
-    hardly grows with ``ncols``.  Targets are then batched by memory:
-    ``chunk_size``, ``target_chunk_size`` and ``remat`` act only in lower
-    precision, where the tangents are taken one at a time.
+    In float64 and from five tangents on, three reverse passes per target serve
+    every tangent, so the cost hardly grows with ``ncols``.  Targets are then
+    batched by memory: ``chunk_size``, ``target_chunk_size`` and ``remat`` act
+    only otherwise.
     """
     return _B_jvp_columns(
         X, B0, X_tangents, B0_tangents, sign=1.0, digits=digits, nfp=nfp, half_period=half_period, surf_nt=surf_nt,
