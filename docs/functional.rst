@@ -27,7 +27,7 @@ Core functions live in ``virtual_casing_jax.functional``:
 * ``compute_external_B_jvp_columns_functional`` /
   ``compute_internal_B_jvp_columns_functional``: the same fields and their
   derivatives along many surface and field tangents. Each target needs three
-  reverse passes for five tangents or more, so use these for a Jacobian
+  reverse passes for seven tangents or more, so use these for a Jacobian
   instead of one ``jax.jvp`` per column.
 * ``compute_external_gradB_functional`` / ``compute_internal_gradB_functional``:
   on-surface gradients.

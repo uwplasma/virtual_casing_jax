@@ -56,9 +56,9 @@ _CURL_PLUS_GRAD = np.zeros((3, 3, 4))
 for _i in range(3):
     _j, _k = (_i + 1) % 3, (_i + 2) % 3
     _CURL_PLUS_GRAD[_i, _j, _k], _CURL_PLUS_GRAD[_i, _k, _j], _CURL_PLUS_GRAD[_i, _i, 3] = 1.0, -1.0, 1.0
-#: Up to this many tangents, pushing them through one linearization costs about as much as the rows of
-#: :func:`_B_jvp_columns` or less: the two cost the same at about 4 tangents on a CPU and 5 on a GPU.
-_FORWARD_COLUMNS = 4
+#: Up to this many tangents go through one linearization, beyond it through the rows of :func:`_B_jvp_columns`.
+#: The two cost the same at 6 to 7 tangents on a GPU and 2 to 4 on a CPU, where the linearization loses little up to 6.
+_FORWARD_COLUMNS = 6
 #: Memory, in bytes, of one batch of targets in :func:`_B_jvp_columns`.
 _JVP_BATCH_BYTES = 2**28
 
@@ -578,7 +578,7 @@ def compute_external_B_jvp_columns_functional(
     the magnetic-field input is held fixed.  The returned tangent array has
     shape ``(ncols, 3, trg_nt, trg_np)``.
 
-    In float64 and from five tangents on, three reverse passes per target serve
+    In float64 and from seven tangents on, three reverse passes per target serve
     every tangent, so the cost hardly grows with ``ncols``.  Targets are then
     batched by memory: ``chunk_size``, ``target_chunk_size`` and ``remat`` act
     only otherwise.
