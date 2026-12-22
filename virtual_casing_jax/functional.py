@@ -48,7 +48,7 @@ from .integrals import (
     _target_strides,
     select_patch_dim,
 )
-from .kernels import laplace_fxd2_u, laplace_fxd_u
+from .kernels import laplace_fxd2_u, laplace_fxd_u, same_point_r2
 from .singular_quadrature import precompute_singular
 
 #: ``B_i = _CURL_PLUS_GRAD[i, j, k] grad_j G[density_k]`` for the densities ``(J, B.n)``.
@@ -524,8 +524,9 @@ def _B_jvp_columns(X, B0, X_tangents, B0_tangents, *, sign, digits, nfp, half_pe
         tangent = jnp.einsum("icg,gcn->in", rows, d_patch[idx])
 
         dx = patch[:3, idx[center]] - patch[:3].T
-        kernel = laplace_fxd_u(dx, unit)
-        by_x = charge_curl @ laplace_fxd2_u(dx, unit)  # (Ns, 3, 3): d B_i / d x_target
+        eps = same_point_r2(patch[:3, idx[center]])
+        kernel = laplace_fxd_u(dx, unit, eps)
+        by_x = charge_curl @ laplace_fxd2_u(dx, unit, eps)  # (Ns, 3, 3): d B_i / d x_target
         by_charge = jnp.einsum("ijk,sj->sik", curl, kernel)
 
         def fold(r):  # vector rows of all field periods, rotated onto the first

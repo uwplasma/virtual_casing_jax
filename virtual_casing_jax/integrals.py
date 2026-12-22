@@ -24,7 +24,9 @@ from typing import Literal
 import jax
 import jax.numpy as jnp
 
-from .kernels import _laplace_fxd_u_from_r2, laplace_fxd_u, laplace_fxd2_u, biotsavart_fx_u, biotsavart_fxd_u, laplace_dx_u
+from .kernels import (
+    _laplace_fxd_u_from_r2, biotsavart_fx_u, biotsavart_fxd_u, laplace_dx_u, laplace_fxd2_u, laplace_fxd_u, same_point_r2,
+)
 from .surface_ops import upsample, resample, grad2d, surf_normal_area_elem, normal_orientation
 from .singular_quadrature import precompute_singular, select_patch_dim, INTERP_ORDER
 from .utils import active_platform, concrete_or_none, concrete_value
@@ -125,7 +127,7 @@ def _regular_block_reduce(
     block_sources = chunk_size is not None and chunk_size > 0
     block_targets = target_chunk_size is not None and target_chunk_size > 0
     if not block_sources and not block_targets:
-        return tile_sum(Xt[:, None, :] - Xs[None, :, :], *source_values)
+        return tile_sum(Xt[:, None, :] - Xs[None, :, :], same_point_r2(Xt)[:, None], *source_values)
 
     nsrc = Xs.shape[0]
     if block_sources:
@@ -142,11 +144,13 @@ def _regular_block_reduce(
     source_chunks = (pack_source(Xs, 0), *(pack_source(value, source_axis) for value in source_values))
 
     def eval_chunk(targets):
+        eps = same_point_r2(targets)[:, None]
+
         @partial(jax.checkpoint, prevent_cse=False)
         def scan_fn(acc, inputs):
             positions, *values = inputs
             dx = targets[:, None, :] - positions[None, :, :]
-            return acc + tile_sum(dx, *values), None
+            return acc + tile_sum(dx, eps, *values), None
 
         shape = value_shape[:target_axis] + (targets.shape[0],) + value_shape[target_axis:]
         init = jnp.zeros(shape, dtype=Xs.dtype)
@@ -238,16 +242,16 @@ def laplace_fxd_u_eval(
 
     cartesian_norm = multi and active_platform() == "cpu"
 
-    def _tile_sum(dx, wc):
+    def _tile_sum(dx, eps, wc):
         if multi:
             unit_density = jnp.ones((dx.shape[1],), dtype=dx.dtype)
             if cartesian_norm:
                 x, y, z = jnp.moveaxis(dx, -1, 0)
-                g = _laplace_fxd_u_from_r2(dx, unit_density, (x * x + y * y) + z * z)
+                g = _laplace_fxd_u_from_r2(dx, unit_density, (x * x + y * y) + z * z, eps)
             else:
-                g = laplace_fxd_u(dx, unit_density)
+                g = laplace_fxd_u(dx, unit_density, eps)
             return jnp.einsum("tsj,ks->ktj", g, wc)
-        return jnp.sum(laplace_fxd_u(dx, wc), axis=1)
+        return jnp.sum(laplace_fxd_u(dx, wc, eps), axis=1)
 
     out = _regular_block_reduce(
         Xs, Xt, (weights,), _tile_sum, (k_ch, 3) if multi else (3,),
@@ -283,8 +287,8 @@ def laplace_fxd2_u_eval(
     Xs = jnp.transpose(X_src, (1, 0))
     Xt = jnp.transpose(X_trg, (1, 0))
 
-    def _tile_sum(dx, wc):
-        return jnp.sum(laplace_fxd2_u(dx, wc), axis=1)
+    def _tile_sum(dx, eps, wc):
+        return jnp.sum(laplace_fxd2_u(dx, wc, eps), axis=1)
 
     out = _regular_block_reduce(Xs, Xt, (weights,), _tile_sum, (3, 3), chunk_size, target_chunk_size)
     return out.reshape((ntrg, 9)).T
@@ -369,8 +373,8 @@ def biotsavart_fx_u_eval(
     Xs = X_src.T
     Xt = X_trg.T
 
-    def _tile_sum(dx, wc):
-        return jnp.sum(biotsavart_fx_u(dx, wc[None, :, :]), axis=1)
+    def _tile_sum(dx, eps, wc):
+        return jnp.sum(biotsavart_fx_u(dx, wc[None, :, :], eps), axis=1)
 
     out = _regular_block_reduce(Xs, Xt, (weights,), _tile_sum, (3,), chunk_size, target_chunk_size)
     return out.T
@@ -406,8 +410,8 @@ def biotsavart_fxd_u_eval(
     Xs = X_src.T
     Xt = X_trg.T
 
-    def _tile_sum(dx, wc):
-        return jnp.sum(biotsavart_fxd_u(dx, wc[None, :, :]), axis=1)
+    def _tile_sum(dx, eps, wc):
+        return jnp.sum(biotsavart_fxd_u(dx, wc[None, :, :], eps), axis=1)
 
     out = _regular_block_reduce(Xs, Xt, (weights,), _tile_sum, (3, 3), chunk_size, target_chunk_size)
     return out.transpose(1, 2, 0)
@@ -443,8 +447,8 @@ def laplace_dx_u_eval(
     Ns = jnp.transpose(n_src, (1, 0))
     Xt = jnp.transpose(X_trg, (1, 0))
 
-    def _tile_sum(dx, nc, wc):
-        return jnp.sum(laplace_dx_u(dx, nc[None, :, :], wc), axis=1)
+    def _tile_sum(dx, eps, nc, wc):
+        return jnp.sum(laplace_dx_u(dx, nc[None, :, :], wc, eps), axis=1)
 
     out = _regular_block_reduce(Xs, Xt, (Ns, weights), _tile_sum, (), chunk_size, target_chunk_size)
     return out.reshape((1, ntrg))
@@ -1093,7 +1097,7 @@ def _fxd_u_patch_correction(precomp, nt: int, npol: int, dtype, interp_block_siz
 
         # grid kernel
         dx = TrgCoord[None, :] - Gi.T
-        MGrid = laplace_fxd_u(dx, jnp.ones((precomp.ngrid,)))
+        MGrid = laplace_fxd_u(dx, jnp.ones((precomp.ngrid,)), same_point_r2(TrgCoord))
         MGrid = MGrid * (Ga * precomp.Gpou)[:, None]
 
         # polar interpolation
@@ -1385,7 +1389,7 @@ def laplace_dx_u_eval_singular(
         Ggs = Ggs.at[5].multiply(invNp)
 
         dx = TrgCoord[None, :] - Gi.T
-        MGrid = laplace_dx_u(dx, Gn.T, jnp.ones((ngrid,)))
+        MGrid = laplace_dx_u(dx, Gn.T, jnp.ones((ngrid,)), same_point_r2(TrgCoord))
         MGrid = MGrid * (Ga * precomp.Gpou)
         MGrid = MGrid.reshape((ngrid,))
 
@@ -1566,7 +1570,7 @@ def laplace_fxd2_u_eval_singular(
 
         # grid kernel
         dx = TrgCoord[None, :] - Gi.T
-        MGrid = laplace_fxd2_u(dx, jnp.ones((ngrid,)))
+        MGrid = laplace_fxd2_u(dx, jnp.ones((ngrid,)), same_point_r2(TrgCoord))
         MGrid = MGrid * (Ga * precomp.Gpou)[:, None, None]
         MGrid = MGrid.reshape((ngrid, 9))
 

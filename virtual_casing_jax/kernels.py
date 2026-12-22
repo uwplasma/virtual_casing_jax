@@ -14,6 +14,16 @@ import jax.numpy as jnp
 FOUR_PI = 4.0 * jnp.pi
 
 
+def same_point_r2(target):
+    """Squared distance below which a source is the target itself, for the ``eps`` of the kernels.
+
+    A target on the surface is also a source node. A compiled program may compute that
+    point twice with different rounding, which grows with the coordinates.
+    """
+    limit = 32 * jnp.finfo(target.dtype).eps * jnp.max(jnp.abs(target), axis=-1)
+    return jnp.maximum(limit * limit, 1e-30)
+
+
 def _safe_rinv(r2, eps=1e-30):
     """Return ``1 / sqrt(r2)`` with a finite derivative at masked entries.
 
@@ -41,30 +51,30 @@ def laplace_fx_u(dx, f):
     return f * rinv / FOUR_PI
 
 
-def laplace_fxd_u(dx, f):
+def laplace_fxd_u(dx, f, eps=1e-30):
     """Gradient of Laplace single-layer: -(dx * f) / (4*pi*r^3).
 
     dx: (..., 3)
     f: (...,)
     returns (..., 3)
     """
-    return _laplace_fxd_u_from_r2(dx, f, jnp.sum(dx * dx, axis=-1))
+    return _laplace_fxd_u_from_r2(dx, f, jnp.sum(dx * dx, axis=-1), eps)
 
 
-def _laplace_fxd_u_from_r2(dx, f, r2):
-    rinv = _safe_rinv(r2)
+def _laplace_fxd_u_from_r2(dx, f, r2, eps=1e-30):
+    rinv = _safe_rinv(r2, eps)
     rinv3 = rinv * rinv * rinv
     return -(dx * f[..., None]) * rinv3[..., None] / FOUR_PI
 
 
-def laplace_fxd2_u(dx, f):
+def laplace_fxd2_u(dx, f, eps=1e-30):
     """Second derivatives of Laplace single-layer.
 
     Returns a (..., 3, 3) tensor with entries:
     (-delta_ij * r^-3 + 3 r_i r_j r^-5) * f / (4*pi)
     """
     r2 = jnp.sum(dx * dx, axis=-1)
-    rinv = _safe_rinv(r2)
+    rinv = _safe_rinv(r2, eps)
     rinv2 = rinv * rinv
     rinv3 = rinv * rinv2
     rinv5 = rinv3 * rinv2
@@ -76,7 +86,7 @@ def laplace_fxd2_u(dx, f):
     return u * f[..., None, None] / FOUR_PI
 
 
-def laplace_dx_u(dx, n, f):
+def laplace_dx_u(dx, n, f, eps=1e-30):
     """Laplace double-layer kernel: ``(n·dx) f / (4 pi r^3)``.
 
     This is the outward-normal convention used by SCTL and BIEST since
@@ -84,13 +94,13 @@ def laplace_dx_u(dx, n, f):
     inside, ``0`` outside, and ``-1/2`` on the surface.
     """
     r2 = jnp.sum(dx * dx, axis=-1)
-    rinv = _safe_rinv(r2)
+    rinv = _safe_rinv(r2, eps)
     rinv3 = rinv * rinv * rinv
     ndotr = jnp.sum(n * dx, axis=-1)
     return f * ndotr * rinv3 / FOUR_PI
 
 
-def biotsavart_fx_u(dx, fvec):
+def biotsavart_fx_u(dx, fvec, eps=1e-30):
     """Biot-Savart kernel: (f x dx) / (4*pi*r^3).
 
     dx: (..., 3)
@@ -98,19 +108,19 @@ def biotsavart_fx_u(dx, fvec):
     returns (..., 3)
     """
     r2 = jnp.sum(dx * dx, axis=-1)
-    rinv = _safe_rinv(r2)
+    rinv = _safe_rinv(r2, eps)
     rinv3 = rinv * rinv * rinv
     return jnp.cross(fvec, dx) * rinv3[..., None] / FOUR_PI
 
 
-def biotsavart_fxd_u(dx, fvec):
+def biotsavart_fxd_u(dx, fvec, eps=1e-30):
     """Derivative of Biot-Savart kernel (matches BIEST FxdU).
 
     Returns (..., 3, 3) tensor. The explicit formula matches the
     uker_FxdU in BIEST (see kernel.hpp).
     """
     r2 = jnp.sum(dx * dx, axis=-1)
-    rinv = _safe_rinv(r2)
+    rinv = _safe_rinv(r2, eps)
     rinv2 = rinv * rinv
     rinv3 = rinv * rinv2
     rinv5 = rinv3 * rinv2

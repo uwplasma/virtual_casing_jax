@@ -21,7 +21,12 @@ from virtual_casing_jax.functional import (
     compute_external_gradB_offsurf_functional,
 )
 from virtual_casing_jax.virtual_casing import VirtualCasingJAX
-from virtual_casing_jax.integrals import OffsurfaceConvergenceError
+from virtual_casing_jax.integrals import (
+    OffsurfaceConvergenceError,
+    laplace_dx_u_eval_singular,
+    laplace_fxd2_u_eval_singular,
+    laplace_fxd_u_eval_singular,
+)
 
 
 def _torus(nt, npol, R0=2.0, r=0.3):
@@ -32,6 +37,49 @@ def _torus(nt, npol, R0=2.0, r=0.3):
     y = (R0 + r * jnp.cos(theta2d)) * jnp.sin(phi2d)
     z = r * jnp.sin(theta2d)
     return jnp.stack([x, y, z], axis=0)
+
+
+@pytest.mark.parametrize("dtype, scale", [(jnp.float32, 1.0), (jnp.float64, 10.0)])
+def test_compiled_on_surface_field_does_not_depend_on_the_length_unit(dtype, scale):
+    """B(cX) = B(X), so the compiled field matches R = 3 and its derivative along X is zero.
+
+    A target that is also a source node must stay at zero distance after compilation;
+    a rounding residue there is a 1/r^2 term of order 1e14 or more.
+    """
+    phi, theta = jnp.meshgrid((jnp.arange(6) + 0.5) * jnp.pi / 6, jnp.arange(12) * jnp.pi / 6, indexing="ij")
+    r = 3 + 0.7 * jnp.cos(theta) + 0.1 * jnp.cos(phi - theta)
+    X = jnp.stack((r * jnp.cos(phi), r * jnp.sin(phi), 0.8 * jnp.sin(theta) + 0.13 * jnp.sin(phi)))
+    B0 = jnp.stack((-jnp.sin(phi), jnp.cos(phi), 0.3 * jnp.cos(phi)))
+    grid = dict(digits=3, nfp=1, half_period=True, surf_nt=6, surf_np=12, src_nt=6, src_np=12, trg_nt=6, trg_np=12,
+                quad_nt=24, quad_np=24)
+    setup = prepare_functional_setup(X, **grid)
+    grid.update(patch_dim0=setup.patch_dim0, patch_idx=setup.patch_idx, orient=setup.orient)
+
+    def field(X, B0):
+        return compute_external_B_functional(X, B0, **grid)
+
+    expected = field(X, B0)
+    X, B0 = (scale * X).astype(dtype), B0.astype(dtype)
+    value, derivative = jax.jit(lambda X, B0: jax.jvp(lambda X: field(X, B0), (X,), (X,)))(X, B0)
+    np.testing.assert_allclose(value, expected, atol=1e-3)
+    np.testing.assert_allclose(derivative, 0.0, atol=1e-2)
+    # seven tangents or more use a sum of their own over the sources of each target
+    rows = jax.jit(lambda X, B0: compute_external_B_jvp_columns_functional(X, B0, jnp.stack([X] * 7), **grid))
+    for result, want, atol in zip(rows(X, B0), (expected, 0.0), (1e-3, 1e-2)):
+        np.testing.assert_allclose(result, jnp.broadcast_to(want, result.shape), atol=atol)
+
+
+@pytest.mark.parametrize("integral", [
+    laplace_fxd_u_eval_singular, laplace_dx_u_eval_singular, laplace_fxd2_u_eval_singular])
+def test_on_surface_integrals_ignore_rounding_of_the_targets(integral):
+    """A target one rounding step away from its source node is still that node."""
+    X, dX, normal, area, _ = build_quad_setup(10 * _torus(24, 24), 24, 24)
+
+    def on_surface(targets):
+        return integral(X, dX, X[2] / 10, 6, 6, 1, X_trg=targets, digits=3)
+
+    nodes = X[:, ::4, ::4]
+    np.testing.assert_allclose(on_surface(jnp.nextafter(nodes, jnp.inf)), on_surface(nodes), atol=1e-9)
 
 
 def test_functional_matches_class():
