@@ -971,8 +971,20 @@ def _build_patch_indices(t_idx, p_idx, nt: int, npol: int, patch_dim0: int):
 def _interp_patch(values, precomp):
     # values: (dof, Ngrid)
     dof = values.shape[0]
-    # One stencil row at a time: gathered whole, the 12 x 12 stencils hold 144 values per
-    # polar node, which only some GPUs' compilers merge into the sum.
+    idx = precomp.interp_idx.reshape(-1)
+    if values.dtype != precomp.M_G2P.dtype:
+        values = values.astype(precomp.M_G2P.dtype)
+    gathered = jnp.take(values, idx, axis=1)
+    gathered = gathered.reshape((dof, precomp.npolar, INTERP_ORDER, INTERP_ORDER))
+    weights = precomp.M_G2P[None, ...]
+    return jnp.sum(gathered * weights, axis=(2, 3))
+
+
+def _interp_patch_rows(values, precomp):
+    """:func:`_interp_patch` one stencil row at a time.
+
+    Gathered whole, the 12 x 12 stencils hold 144 values per polar node, and XLA merges that gather into the sum on
+    some GPUs only."""
     if values.dtype != precomp.M_G2P.dtype:
         values = values.astype(precomp.M_G2P.dtype)
     idx = precomp.interp_idx.reshape((precomp.npolar, INTERP_ORDER, INTERP_ORDER))
@@ -982,7 +994,7 @@ def _interp_patch(values, precomp):
         return total + jnp.sum(jnp.take(values, idx_row, axis=1) * w_row, axis=-1), None
 
     rows = jnp.swapaxes(idx, 0, 1), jnp.swapaxes(precomp.M_G2P, 0, 1)
-    return jax.lax.scan(add_row, jnp.zeros((dof, precomp.npolar), values.dtype), rows)[0]
+    return jax.lax.scan(add_row, jnp.zeros((values.shape[0], precomp.npolar), values.dtype), rows)[0]
 
 
 def _interp_patch_blocked(values, precomp, block_size: int):
@@ -1032,8 +1044,8 @@ def _interp_patch_any(values, precomp, interp_block_size, G2P):
     """
     if isinstance(interp_block_size, str) and interp_block_size == "dense":
         return values.astype(G2P.dtype) @ G2P.T
-    if interp_block_size is None:
-        return _interp_patch(values, precomp)
+    if interp_block_size is None:  # with a G2P the sum is all in float32, where the whole gather is faster
+        return (_interp_patch_rows if G2P is None else _interp_patch)(values, precomp)
     return _interp_patch_blocked(values, precomp, interp_block_size)
 
 

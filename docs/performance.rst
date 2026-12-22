@@ -148,7 +148,8 @@ arithmetic. On GPU, ``"auto"`` keeps the gather and uses a block size of 64
 for ``B`` and 32 for ``GradB`` when the polar grid is large, reducing
 temporary memory. With ``interp_block_size=None`` the polar nodes are not
 blocked, and the gather goes through the 12 rows of the interpolation stencil
-one at a time. Pass ``"dense"`` or an integer to choose explicitly.
+one at a time, or takes them whole when the targets and ``pou_dtype`` are both
+float32. Pass ``"dense"`` or an integer to choose explicitly.
 
 The two modes also differ in how the polar nodes' part of the correction meets
 the densities. The dense mode maps the polar kernel onto the patch grid with
