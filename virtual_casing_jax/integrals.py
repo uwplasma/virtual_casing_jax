@@ -139,6 +139,15 @@ def _regular_block_reduce(
     return jax.lax.slice_in_dim(out, 0, ntrg, axis=target_axis)
 
 
+def _target_strides(quad_nt: int, quad_np: int, trg_nt: int, trg_np: int, nfp: int):
+    """Quadrature nodes per target spacing in each angle; the targets must be nodes of the quadrature grid."""
+    if quad_nt % (nfp * trg_nt) != 0:
+        raise ValueError("quad_nt must be divisible by nfp*trg_nt")
+    if quad_np % trg_np != 0:
+        raise ValueError("quad_np must be divisible by trg_np")
+    return quad_nt // (nfp * trg_nt), quad_np // trg_np
+
+
 def field_period_target_coords(X_quad, trg_nt: int, trg_np: int, nfp: int):
     """Select target coordinates used by FieldPeriodBIOp.
 
@@ -148,12 +157,7 @@ def field_period_target_coords(X_quad, trg_nt: int, trg_np: int, nfp: int):
     X_quad = jnp.asarray(X_quad)
     quad_nt = X_quad.shape[1]
     quad_np = X_quad.shape[2]
-    if quad_nt % (nfp * trg_nt) != 0:
-        raise ValueError("quad_nt must be divisible by nfp*trg_nt")
-    if quad_np % trg_np != 0:
-        raise ValueError("quad_np must be divisible by trg_np")
-    skip_nt = quad_nt // (nfp * trg_nt)
-    skip_np = quad_np // trg_np
+    skip_nt, skip_np = _target_strides(quad_nt, quad_np, trg_nt, trg_np, nfp)
     X_trg_full = X_quad[:, ::skip_nt, ::skip_np]
     return X_trg_full[:, :trg_nt, :]
 
@@ -1017,6 +1021,62 @@ def _resolve_interp_block_size(interp_block_size, npolar: int, mode: str):
     return int(interp_block_size)
 
 
+def _fxd_u_patch_correction(precomp, nt: int, npol: int, dtype, interp_block_size):
+    """The singular correction of :func:`laplace_fxd_u_eval_singular` at one target.
+
+    Returns ``corr_one(X, dX, density, target)`` on the target's patch, linear in the density.
+    """
+    G2P = _grid_to_polar(precomp, precomp.ngrid, dtype)
+    interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
+    invNt = 1.0 / nt
+    invNp = 1.0 / npol
+
+    def corr_one(Gi, Ggi, GiF, TrgCoord):
+        # Gi: (3, Ngrid), Ggi: (6, Ngrid)
+        n0 = Ggi[2] * Ggi[5] - Ggi[3] * Ggi[4]
+        n1 = Ggi[4] * Ggi[1] - Ggi[5] * Ggi[0]
+        n2 = Ggi[0] * Ggi[3] - Ggi[1] * Ggi[2]
+        r = jnp.sqrt(n0 * n0 + n1 * n1 + n2 * n2)
+        Ga = r * invNt * invNp
+
+        # scale gradients
+        Ggs = Ggi.at[0].multiply(invNt)
+        Ggs = Ggs.at[2].multiply(invNt)
+        Ggs = Ggs.at[4].multiply(invNt)
+        Ggs = Ggs.at[1].multiply(invNp)
+        Ggs = Ggs.at[3].multiply(invNp)
+        Ggs = Ggs.at[5].multiply(invNp)
+
+        # grid kernel
+        dx = TrgCoord[None, :] - Gi.T
+        MGrid = laplace_fxd_u(dx, jnp.ones((precomp.ngrid,)))
+        MGrid = MGrid * (Ga * precomp.Gpou)[:, None]
+
+        # polar interpolation
+        P = _interp_patch_any(Gi, precomp, interp_block_size, G2P)  # (3, Npolar)
+        Pg = _interp_patch_any(Ggs, precomp, interp_block_size, G2P)  # (6, Npolar)
+        if P.dtype != TrgCoord.dtype:
+            P = P.astype(TrgCoord.dtype)
+        if Pg.dtype != TrgCoord.dtype:
+            Pg = Pg.astype(TrgCoord.dtype)
+        n0p = Pg[2] * Pg[5] - Pg[3] * Pg[4]
+        n1p = Pg[4] * Pg[1] - Pg[5] * Pg[0]
+        n2p = Pg[0] * Pg[3] - Pg[1] * Pg[2]
+        rp = jnp.sqrt(n0p * n0p + n1p * n1p + n2p * n2p)
+
+        dxp = TrgCoord[None, :] - P.T
+        MPolar = laplace_fxd_u(dxp, jnp.ones((precomp.npolar,)))
+        MPolar = MPolar * (rp * precomp.Ppou)[:, None]
+
+        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
+
+        if GiF.ndim == 2:
+            return GiF @ MGrid  # (K, 3)
+        return jnp.sum(GiF[:, None] * MGrid, axis=0)
+
+    return corr_one
+
+
 def laplace_fxd_u_eval_singular(
     X_src,
     dX_src,
@@ -1069,7 +1129,6 @@ def laplace_fxd_u_eval_singular(
         pou_dtype=pou_dtype,
         patch_dtype=patch_dtype,
     )
-    ngrid = precomp.ngrid
 
     skip_nt = nt // (nfp * trg_nt)
     skip_np = npol // trg_np
@@ -1096,56 +1155,9 @@ def laplace_fxd_u_eval_singular(
     if orient is None:
         # orientation of the raw (d/dt x d/dp) normals, which the patch correction rebuilds
         orient = _raw_orientation(dX_src, X_src)
-    invNt = 1.0 / nt
-    invNp = 1.0 / npol
-
-    def corr_one(Gi, Ggi, GiF, TrgCoord):
-        # Gi: (3, Ngrid), Ggi: (6, Ngrid)
-        n0 = Ggi[2] * Ggi[5] - Ggi[3] * Ggi[4]
-        n1 = Ggi[4] * Ggi[1] - Ggi[5] * Ggi[0]
-        n2 = Ggi[0] * Ggi[3] - Ggi[1] * Ggi[2]
-        r = jnp.sqrt(n0 * n0 + n1 * n1 + n2 * n2)
-        Ga = r * invNt * invNp
-
-        # scale gradients
-        Ggs = Ggi.at[0].multiply(invNt)
-        Ggs = Ggs.at[2].multiply(invNt)
-        Ggs = Ggs.at[4].multiply(invNt)
-        Ggs = Ggs.at[1].multiply(invNp)
-        Ggs = Ggs.at[3].multiply(invNp)
-        Ggs = Ggs.at[5].multiply(invNp)
-
-        # grid kernel
-        dx = TrgCoord[None, :] - Gi.T
-        MGrid = laplace_fxd_u(dx, jnp.ones((ngrid,)))
-        MGrid = MGrid * (Ga * precomp.Gpou)[:, None]
-
-        # polar interpolation
-        P = _interp_patch_any(Gi, precomp, interp_block_size, G2P)  # (3, Npolar)
-        Pg = _interp_patch_any(Ggs, precomp, interp_block_size, G2P)  # (6, Npolar)
-        if P.dtype != TrgCoord.dtype:
-            P = P.astype(TrgCoord.dtype)
-        if Pg.dtype != TrgCoord.dtype:
-            Pg = Pg.astype(TrgCoord.dtype)
-        n0p = Pg[2] * Pg[5] - Pg[3] * Pg[4]
-        n1p = Pg[4] * Pg[1] - Pg[5] * Pg[0]
-        n2p = Pg[0] * Pg[3] - Pg[1] * Pg[2]
-        rp = jnp.sqrt(n0p * n0p + n1p * n1p + n2p * n2p)
-
-        dxp = TrgCoord[None, :] - P.T
-        MPolar = laplace_fxd_u(dxp, jnp.ones((precomp.npolar,)))
-        MPolar = MPolar * (rp * precomp.Ppou)[:, None]
-
-        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
-
-        if multi:
-            return GiF @ MGrid  # (K, 3)
-        return jnp.sum(GiF[:, None] * MGrid, axis=0)
-
-    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
+    corr_one = _fxd_u_patch_correction(precomp, nt, npol, X_trg.dtype, interp_block_size)
     Trg_flat = X_trg.reshape((3, -1)).T
     corr_fn = partial(jax.checkpoint, prevent_cse=False)(corr_one) if remat else corr_one
-    interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
 
     if target_chunk_size is None or target_chunk_size <= 0:
         G = gather(X_flat, patch_idx)  # (Ntrg, 3, Ngrid)
