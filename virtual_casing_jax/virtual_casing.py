@@ -38,14 +38,13 @@ from .surface_ops import (
     dot_prod,
     cross_prod,
 )
+from .functional import _B_on_quad, _gradB_on_quad
 from .integrals import (
     curl_single_layer_gradient,
     laplace_fxd_u_eval_singular,
     laplace_fxd_u_eval_vec_singular,
     laplace_fxd2_u_eval,
     laplace_fxd2_u_eval_vec,
-    laplace_fxd2_u_eval_singular,
-    laplace_fxd2_u_eval_vec_singular,
     computeB_offsurface_adaptive,
     computeB_offsurface_adaptive_schedule,
     computeGradB_offsurface_adaptive_schedule,
@@ -209,27 +208,6 @@ class VirtualCasingJAX:
         self._b_setup = None
         self._jit_cache.clear()
         warn_if_x64_needed(self.digits, self.surface_coord.dtype)
-
-    def _validate_on_surface_targets(self, X_trg):
-        if X_trg is None:
-            return None
-        X_trg = jnp.asarray(X_trg)
-        expected = self.trg_nt * self.trg_np
-        valid = (
-            X_trg.ndim in (2, 3)
-            and X_trg.shape[0] == 3
-            and (
-                (X_trg.ndim == 3 and X_trg.shape[1] * X_trg.shape[2] == expected)
-                or (X_trg.ndim == 2 and X_trg.shape[1] == expected)
-            )
-        )
-        if not valid:
-            raise ValueError(
-                "on-surface X_trg must have shape "
-                f"(3, {self.trg_nt}, {self.trg_np}) or (3, {expected}); "
-                "use an off-surface API for arbitrary targets"
-            )
-        return X_trg
 
     def _select_quad_sizes(self, digits: int):
         surf_nt_full = int(self.surface_coord.shape[1])
@@ -473,102 +451,16 @@ class VirtualCasingJAX:
 
         digits = self.digits if digits is None else int(digits)
         self._ensure_grad_setup(quad_nt, quad_np, digits)
-        assert self._grad_setup is not None
-
-        B0 = jnp.asarray(B0).reshape((3, self.src_nt, self.src_np))
-        warn_if_x64_needed(digits, B0.dtype)
-
-        if remat is None:
-            remat = True
-
-        pou_dtype = self._resolve_pou_dtype(pou_dtype, B0.dtype)
-        patch_dtype = self._resolve_patch_dtype(patch_dtype, B0.dtype)
-        nsrc = self._grad_setup.quad_nt * self._grad_setup.quad_np
-        ntrg = self.trg_nt * self.trg_np
-        chunk_size, target_chunk_size = self._resolve_chunk_sizes(
-            "gradb", chunk_size, target_chunk_size, nsrc=nsrc, ntrg=ntrg
-        )
-
-        dtheta = 0.0
-        if self.half_period:
-            dtheta = math.pi * (
-                1.0 / (self.nfp * self.trg_nt * 2) - 1.0 / (self.nfp * self.src_nt * 2)
-            )
-
-        B0_complete = complete_vec_field(
-            B0,
-            False,
-            self.half_period,
-            self.nfp,
-            self.src_nt,
-            self.src_np,
-            dtheta,
-        )
-        B_quad = resample(
-            B0_complete,
-            self.nfp_eff * self.src_nt,
-            self.src_np,
-            self._grad_setup.quad_nt,
-            self._grad_setup.quad_np,
-        )
-
-        J = cross_prod(B_quad, self._grad_setup.normal)
-        BdotN = dot_prod(B_quad, self._grad_setup.normal)
-
+        setup = self._grad_setup
         if patch_dim0 is None or patch_idx is None:
-            patch_dim0, patch_idx = self._get_patch_idx(self._grad_setup, digits)
-        hedgehog_side = "interior" if sign > 0 else "exterior"
-
-        gradG_J = laplace_fxd2_u_eval_vec_singular(
-            self._grad_setup.quad_coord,
-            self._grad_setup.dX,
-            J,
-            self.trg_nt,
-            self.trg_np,
-            self.nfp_eff,
-            digits=digits,
-            patch_dim0=patch_dim0,
-            hedgehog_order=hedgehog_order,
-            chunk_size=chunk_size,
-            target_chunk_size=target_chunk_size,
-            patch_idx=patch_idx,
-            orient=self._grad_setup.orient,
-            pou_dtype=pou_dtype,
-            patch_dtype=patch_dtype,
-            interp_block_size=interp_block_size,
-            remat=remat,
-            scan_targets=scan_targets,
-            hedgehog_side=hedgehog_side,
+            patch_dim0, patch_idx = self._get_patch_idx(setup, digits)
+        return _gradB_on_quad(
+            B0, setup.quad_coord, setup.dX, setup.normal, setup.orient, self.nfp_eff, patch_dim0, patch_idx,
+            sign=sign, digits=digits, nfp=self.nfp, half_period=self.half_period, src_nt=self.src_nt,
+            src_np=self.src_np, trg_nt=self.trg_nt, trg_np=self.trg_np, hedgehog_order=hedgehog_order,
+            chunk_size=chunk_size, target_chunk_size=target_chunk_size, pou_dtype=pou_dtype,
+            patch_dtype=patch_dtype, interp_block_size=interp_block_size, remat=remat, scan_targets=scan_targets,
         )
-        gradG_J = jnp.asarray(gradG_J).reshape((3, 3, 3, self.trg_nt, self.trg_np))
-
-        gradgradG_BdotN = laplace_fxd2_u_eval_singular(
-            self._grad_setup.quad_coord,
-            self._grad_setup.dX,
-            BdotN,
-            self.trg_nt,
-            self.trg_np,
-            self.nfp_eff,
-            digits=digits,
-            patch_dim0=patch_dim0,
-            hedgehog_order=hedgehog_order,
-            chunk_size=chunk_size,
-            target_chunk_size=target_chunk_size,
-            patch_idx=patch_idx,
-            orient=self._grad_setup.orient,
-            pou_dtype=pou_dtype,
-            patch_dtype=patch_dtype,
-            interp_block_size=interp_block_size,
-            remat=remat,
-            scan_targets=scan_targets,
-            hedgehog_side=hedgehog_side,
-        )
-        gradgradG_BdotN = jnp.asarray(gradgradG_BdotN).reshape(
-            (3, 3, self.trg_nt, self.trg_np)
-        )
-
-        gradBvc = curl_single_layer_gradient(gradG_J) + gradgradG_BdotN
-        return gradBvc * sign
 
     def compute_external_gradB(
         self,
@@ -749,96 +641,16 @@ class VirtualCasingJAX:
         )
         digits = self.digits if digits is None else int(digits)
         self._ensure_b_setup(quad_nt, quad_np, digits)
-        assert self._b_setup is not None
-
-        B0 = jnp.asarray(B0).reshape((3, self.src_nt, self.src_np))
-        warn_if_x64_needed(digits, B0.dtype)
-        X_trg = self._validate_on_surface_targets(X_trg)
-
-        if remat is None:
-            remat = True
-
-        pou_dtype = self._resolve_pou_dtype(pou_dtype, B0.dtype)
-        patch_dtype = self._resolve_patch_dtype(patch_dtype, B0.dtype)
-        nsrc = self._b_setup.quad_nt * self._b_setup.quad_np
-        if X_trg is None:
-            ntrg = self.trg_nt * self.trg_np
-        else:
-            X_trg_arr = jnp.asarray(X_trg)
-            if X_trg_arr.ndim == 3:
-                ntrg = X_trg_arr.shape[1] * X_trg_arr.shape[2]
-            elif X_trg_arr.ndim == 2:
-                ntrg = X_trg_arr.shape[1]
-            else:
-                raise ValueError("X_trg must have shape (3, nt, np) or (3, ntrg)")
-        chunk_size, target_chunk_size = self._resolve_chunk_sizes(
-            "b", chunk_size, target_chunk_size, nsrc=nsrc, ntrg=ntrg
-        )
-
-        dtheta = 0.0
-        if self.half_period:
-            dtheta = math.pi * (
-                1.0 / (self.nfp * self.trg_nt * 2) - 1.0 / (self.nfp * self.src_nt * 2)
-            )
-
-        B0_complete = complete_vec_field(
-            B0,
-            False,
-            self.half_period,
-            self.nfp,
-            self.src_nt,
-            self.src_np,
-            dtheta,
-        )
-        B_quad = resample(
-            B0_complete,
-            self.nfp_eff * self.src_nt,
-            self.src_np,
-            self._b_setup.quad_nt,
-            self._b_setup.quad_np,
-        )
-
-        J = cross_prod(B_quad, self._b_setup.normal)
-        BdotN = dot_prod(B_quad, self._b_setup.normal)
-
+        setup = self._b_setup
         if patch_dim0 is None or patch_idx is None:
-            patch_dim0, patch_idx = self._get_patch_idx(self._b_setup, digits)
-
-        densities = jnp.concatenate((J, BdotN[None, ...]), axis=0)
-        gradG = laplace_fxd_u_eval_singular(
-            self._b_setup.quad_coord,
-            self._b_setup.dX,
-            densities,
-            self.trg_nt,
-            self.trg_np,
-            self.nfp_eff,
-            X_trg=X_trg,
-            digits=digits,
-            patch_dim0=patch_dim0,
-            chunk_size=chunk_size,
-            target_chunk_size=target_chunk_size,
-            patch_idx=patch_idx,
-            orient=self._b_setup.orient,
-            pou_dtype=pou_dtype,
-            patch_dtype=patch_dtype,
-            interp_block_size=interp_block_size,
-            remat=remat,
+            patch_dim0, patch_idx = self._get_patch_idx(setup, digits)
+        return _B_on_quad(
+            B0, setup.quad_coord, setup.dX, setup.normal, setup.orient, self.nfp_eff, patch_dim0, patch_idx,
+            sign=sign, digits=digits, nfp=self.nfp, half_period=self.half_period, src_nt=self.src_nt,
+            src_np=self.src_np, trg_nt=self.trg_nt, trg_np=self.trg_np, X_trg=X_trg, jump_weight=jump_weight,
+            chunk_size=chunk_size, target_chunk_size=target_chunk_size, pou_dtype=pou_dtype,
+            patch_dtype=patch_dtype, interp_block_size=interp_block_size, remat=remat,
         )
-        gradG_J = gradG[:3]
-        gradG_BdotN = gradG[3]
-
-        B_on_trg = resample(
-            B0_complete,
-            self.nfp_eff * self.src_nt,
-            self.src_np,
-            self.nfp_eff * self.trg_nt,
-            self.trg_np,
-        )
-        B_on = B_on_trg[:, : self.trg_nt, :]
-
-        Bvc = curl_single_layer_gradient(gradG_J)
-        Bvc = sign * (Bvc + gradG_BdotN) + jump_weight * B_on
-        return Bvc
 
     def compute_external_B(
         self,
