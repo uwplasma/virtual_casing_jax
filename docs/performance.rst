@@ -146,8 +146,22 @@ chunk. XLA CPU runs a gather, and the scatter-add of its reverse pass, on a
 single thread, so the dense product is faster there although it does more
 arithmetic. On GPU, ``"auto"`` keeps the gather and uses a block size of 64
 for ``B`` and 32 for ``GradB`` when the polar grid is large, reducing
-temporary memory. Set ``interp_block_size=None`` to restore the full
-(unblocked) gather, or pass ``"dense"`` or an integer to choose explicitly.
+temporary memory. With ``interp_block_size=None`` the polar nodes are not
+blocked, and the gather goes through the 12 rows of the interpolation stencil
+one at a time, or takes them whole when the targets and ``pou_dtype`` are both
+float32. Pass ``"dense"`` or an integer to choose explicitly.
+
+The two modes also differ in how the polar nodes' part of the correction meets
+the densities. The dense mode maps the polar kernel onto the patch grid with
+the dense matrix, at ``Ngrid * Npolar`` operations per kernel component and
+target. The gathers interpolate the densities to the polar nodes with the same
+12 x 12 stencils as the geometry and form no dense matrix, at ``144 * Npolar``
+per density and target. At patch half-width 32 that is a 4225 x 5202 product
+against 144 x 5202. Both are the same sum up to rounding. The interpolation
+weights for the densities stay in the target dtype, so ``patch_dtype`` rounds
+only the patch geometry in either mode. When the targets and ``pou_dtype`` are
+both float32 the gathers keep the dense product for this part, since it is the
+faster one there.
 
 Target-Scan Fusion
 ~~~~~~~~~~~~~~~~~~

@@ -8,6 +8,8 @@ map, so values and gradients agree to rounding.
 
 from __future__ import annotations
 
+import inspect
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -20,6 +22,7 @@ from virtual_casing_jax.integrals import (
     laplace_fxd2_u_eval_singular,
     laplace_fxd_u_eval_singular,
 )
+from virtual_casing_jax.singular_quadrature import precompute_singular
 from virtual_casing_jax.surface_ops import grad2d
 
 _NT, _NP, _DIG = 8, 8, 3
@@ -98,3 +101,83 @@ def test_dense_interpolation_gradient_matches_gather_and_finite_differences():
     h = 1e-5
     fd = (float(loss(X.at[i].add(h), "dense")) - float(loss(X.at[i].add(-h), "dense"))) / (2 * h)
     assert abs(g_dense[i] - fd) <= 1e-4 * (abs(fd) + 1.0)
+
+
+_PATCH = 16
+_WIDE = [
+    (laplace_fxd_u_eval_singular, (4,)),
+    (laplace_fxd_u_eval_singular, ()),
+    (laplace_dx_u_eval_singular, ()),
+    (laplace_fxd2_u_eval_singular, ()),
+]
+
+
+def _wide_patch_field(kernel, mode, nt=64, npol=64):
+    def field(X, density):
+        return kernel(X, grad2d(X, nt, npol), density, _NT, _NP, 1, patch_dim0=_PATCH,
+                      target_chunk_size=16, interp_block_size=mode)
+    return field
+
+
+@pytest.mark.parametrize("kernel, density_shape", _WIDE)
+def test_gather_matches_dense_in_value_jvp_and_vjp_at_a_wide_patch(kernel, density_shape):
+    # The gathers sum the polar nodes' part against the densities interpolated to the
+    # polar nodes, the dense mode maps the polar kernel onto the patch grid: the same
+    # linear map, so values and both derivative directions agree to rounding.
+    X = _surface(64, 64)
+    rng = np.random.default_rng(5)
+    density = jnp.asarray(rng.normal(size=density_shape + X.shape[1:]))
+    X_dot = jnp.asarray(rng.normal(size=X.shape)) * 1e-3
+    density_dot = jnp.asarray(rng.normal(size=density.shape))
+
+    results = {}
+    for mode in (64, None, "dense"):
+        field = _wide_patch_field(kernel, mode)
+        out, out_dot = jax.jvp(field, (X, density), (X_dot, density_dot))
+        _, pullback = jax.vjp(field, X, density)
+        cotangent = jnp.asarray(np.random.default_rng(6).normal(size=out.shape))
+        results[mode] = (out, out_dot) + pullback(cotangent)
+    for mode in (64, None):
+        for gather, dense in zip(results[mode], results["dense"]):
+            dense = np.asarray(dense)
+            np.testing.assert_allclose(np.asarray(gather), dense, rtol=0, atol=1e-10 * np.max(np.abs(dense)))
+
+
+def _array_shapes(jaxpr):
+    """Shapes of every array a program computes, its nested programs' included."""
+    shapes = set()
+    for eqn in jaxpr.eqns:
+        shapes |= {v.aval.shape for v in eqn.outvars}
+        for param in jax.tree_util.tree_leaves(eqn.params, is_leaf=lambda p: hasattr(p, "eqns") or hasattr(p, "jaxpr")):
+            inner = getattr(param, "jaxpr", param)
+            if hasattr(inner, "eqns"):
+                shapes |= _array_shapes(inner)
+    return shapes
+
+
+@pytest.mark.parametrize("kernel, density_shape", _WIDE)
+@pytest.mark.parametrize("mode, dtype, dense", [
+    (64, "float64", False), (None, "float64", False), ("dense", "float64", True),
+    (64, "float32", True), (None, "float32", True),
+])
+def test_gathers_form_no_dense_matrix_in_float64(kernel, density_shape, mode, dtype, dense):
+    # A sum all in float32 keeps the dense product and the whole gather, which are faster there. In
+    # float64 no mode gathers whole stencils: that would hold 144 values per node, field and target.
+    ntrg = 16  # targets per chunk
+    X = _surface(64, 64).astype(dtype)
+    density = jnp.ones(density_shape + X.shape[1:], dtype)
+    order = 1
+    if kernel is laplace_fxd2_u_eval_singular:
+        order = inspect.signature(kernel).parameters["hedgehog_order"].default
+    precomp = precompute_singular(_PATCH, int(1.6 * _PATCH), order)
+
+    def field(X, density):
+        return kernel(X, grad2d(X, 64, 64), density, _NT, _NP, 1, patch_dim0=_PATCH, target_chunk_size=ntrg,
+                      interp_block_size=mode, pou_dtype=dtype)
+
+    shapes = _array_shapes(jax.make_jaxpr(field)(X, density).jaxpr)
+    assert ((precomp.npolar, precomp.ngrid) in shapes) is dense
+    whole = ntrg * precomp.npolar * 144
+    fields = (3, 6, density_shape[0] if density_shape else 1)  # the coordinates, their derivatives, the densities
+    gathers_whole = bool({n * whole for n in fields} & {int(np.prod(shape)) for shape in shapes})
+    assert gathers_whole is (mode is None and dtype == "float32")
