@@ -160,8 +160,8 @@ def _array_shapes(jaxpr):
     (64, "float64", False), (None, "float64", False), ("dense", "float64", True), (64, "float32", True),
 ])
 def test_gathers_form_no_dense_matrix_in_float64(kernel, density_shape, mode, dtype, dense):
-    # A sum all in float32 keeps the dense product, which is faster there. No mode gathers
-    # the densities at once: that would hold 144 values per polar node, density and target.
+    # A sum all in float32 keeps the dense product, which is faster there. No mode gathers whole
+    # stencils at every polar node: that would hold 144 values per node, field and target.
     ntrg = 16  # targets per chunk
     X = _surface(64, 64).astype(dtype)
     density = jnp.ones(density_shape + X.shape[1:], dtype)
@@ -176,5 +176,6 @@ def test_gathers_form_no_dense_matrix_in_float64(kernel, density_shape, mode, dt
 
     shapes = _array_shapes(jax.make_jaxpr(field)(X, density).jaxpr)
     assert ((precomp.npolar, precomp.ngrid) in shapes) is dense
-    ndensity = density_shape[0] if density_shape else 1
-    assert ndensity * ntrg * precomp.npolar * 144 not in {int(np.prod(shape)) for shape in shapes}
+    whole = ntrg * precomp.npolar * 144
+    fields = (3, 6, density_shape[0] if density_shape else 1)  # the coordinates, their derivatives, the densities
+    assert not {n * whole for n in fields} & {int(np.prod(shape)) for shape in shapes}

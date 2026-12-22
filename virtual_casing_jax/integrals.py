@@ -42,10 +42,6 @@ def _grid_to_polar(precomp, ngrid, dtype):
     return jnp.zeros((precomp.npolar, ngrid), w.dtype).at[rows, cols].add(w).astype(dtype)
 
 
-#: Polar nodes per block of the densities' gather when ``interp_block_size`` is None.
-_DENSITY_BLOCK = 64
-
-
 def _polar_maps(precomp, ngrid, dtype, interp_block_size):
     """How the polar nodes' part of the correction reaches the densities: ``(G2P, density_precomp)``.
 
@@ -66,11 +62,9 @@ def _polar_densities(GiF, density_precomp, interp_block_size):
     stencils.  The polar nodes then join the grid nodes in the correction's sum: ``GiF . (G2P^T MPolar)`` is
     ``interp(GiF) . MPolar``, the same sum in exact arithmetic.  The dense form costs ``Ngrid * Npolar`` per kernel
     component and target (a 4225 x 5202 matrix at patch half-width 32); this one costs ``144 * Npolar`` per density
-    and uses gathers only.  They always run in blocks: gathered at once they would hold ``144 * Npolar`` values per
-    density and target."""
+    and uses gathers only."""
     lead = GiF.shape[:-1]
-    block = _DENSITY_BLOCK if interp_block_size is None else interp_block_size
-    FP = _interp_patch_blocked(GiF.reshape((-1, GiF.shape[-1])), density_precomp, block)
+    FP = _interp_patch_any(GiF.reshape((-1, GiF.shape[-1])), density_precomp, interp_block_size, None)
     return FP.reshape(lead + FP.shape[-1:]).astype(GiF.dtype)
 
 
@@ -973,13 +967,18 @@ def _build_patch_indices(t_idx, p_idx, nt: int, npol: int, patch_dim0: int):
 def _interp_patch(values, precomp):
     # values: (dof, Ngrid)
     dof = values.shape[0]
-    idx = precomp.interp_idx.reshape(-1)
+    # One stencil row at a time: gathered whole, the 12 x 12 stencils hold 144 values per
+    # polar node, which only some GPUs' compilers merge into the sum.
     if values.dtype != precomp.M_G2P.dtype:
         values = values.astype(precomp.M_G2P.dtype)
-    gathered = jnp.take(values, idx, axis=1)
-    gathered = gathered.reshape((dof, precomp.npolar, INTERP_ORDER, INTERP_ORDER))
-    weights = precomp.M_G2P[None, ...]
-    return jnp.sum(gathered * weights, axis=(2, 3))
+    idx = precomp.interp_idx.reshape((precomp.npolar, INTERP_ORDER, INTERP_ORDER))
+
+    def add_row(total, row):
+        idx_row, w_row = row
+        return total + jnp.sum(jnp.take(values, idx_row, axis=1) * w_row, axis=-1), None
+
+    rows = jnp.swapaxes(idx, 0, 1), jnp.swapaxes(precomp.M_G2P, 0, 1)
+    return jax.lax.scan(add_row, jnp.zeros((dof, precomp.npolar), values.dtype), rows)[0]
 
 
 def _interp_patch_blocked(values, precomp, block_size: int):
