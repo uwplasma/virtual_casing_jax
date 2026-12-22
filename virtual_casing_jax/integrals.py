@@ -17,6 +17,7 @@ pair. Forward evaluation and the quadrature/accumulation order are unchanged.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from typing import Literal
 
@@ -41,6 +42,32 @@ def _grid_to_polar(precomp, ngrid, dtype):
     cols = precomp.interp_idx.reshape((precomp.npolar, -1))
     w = precomp.M_G2P.reshape((precomp.npolar, -1))
     return jnp.zeros((precomp.npolar, ngrid), w.dtype).at[rows, cols].add(w).astype(dtype)
+
+
+def _polar_maps(precomp, ngrid, dtype, interp_block_size):
+    """How the polar nodes' part of the correction reaches the densities: ``(G2P, density_precomp)``.
+
+    With the dense interpolation, ``G2P`` maps the polar kernel onto the patch grid by one matrix product.  With the
+    gathers there is no dense matrix: the densities are interpolated to the polar nodes instead
+    (:func:`_polar_densities`), with the weights in ``dtype``, so a reduced ``patch_dtype`` rounds only the patch
+    geometry, as in the dense product.  A sum all in float32 keeps the product, which is faster there."""
+    single = jnp.promote_types(dtype, precomp.Ppou.dtype) == jnp.float32
+    if interp_block_size == "dense" or single:  # resolved: None, "dense" or an int
+        return _grid_to_polar(precomp, ngrid, dtype), None
+    if precomp.M_G2P.dtype == dtype:
+        return None, precomp
+    return None, replace(precomp, M_G2P=precomp.M_G2P.astype(dtype))
+
+
+def _polar_densities(GiF, density_precomp, interp_block_size):
+    """The densities ``(..., Ngrid)`` interpolated to the polar nodes, ``(..., Npolar)``, with the 12 x 12 Lagrange
+    stencils.  The polar nodes then join the grid nodes in the correction's sum: ``GiF . (G2P^T MPolar)`` is
+    ``interp(GiF) . MPolar``, the same sum in exact arithmetic.  The dense form costs ``Ngrid * Npolar`` per kernel
+    component and target (a 4225 x 5202 matrix at patch half-width 32); this one costs ``144 * Npolar`` per density
+    and uses gathers only."""
+    lead = GiF.shape[:-1]
+    FP = _interp_patch_any(GiF.reshape((-1, GiF.shape[-1])), density_precomp, interp_block_size, None)
+    return FP.reshape(lead + FP.shape[-1:]).astype(GiF.dtype)
 
 
 class OffsurfaceConvergenceError(RuntimeError):
@@ -957,6 +984,23 @@ def _interp_patch(values, precomp):
     return jnp.sum(gathered * weights, axis=(2, 3))
 
 
+def _interp_patch_rows(values, precomp):
+    """:func:`_interp_patch` one stencil row at a time.
+
+    Gathered whole, the 12 x 12 stencils hold 144 values per polar node, and XLA merges that gather into the sum on
+    some GPUs only."""
+    if values.dtype != precomp.M_G2P.dtype:
+        values = values.astype(precomp.M_G2P.dtype)
+    idx = precomp.interp_idx.reshape((precomp.npolar, INTERP_ORDER, INTERP_ORDER))
+
+    def add_row(total, row):
+        idx_row, w_row = row
+        return total + jnp.sum(jnp.take(values, idx_row, axis=1) * w_row, axis=-1), None
+
+    rows = jnp.swapaxes(idx, 0, 1), jnp.swapaxes(precomp.M_G2P, 0, 1)
+    return jax.lax.scan(add_row, jnp.zeros((values.shape[0], precomp.npolar), values.dtype), rows)[0]
+
+
 def _interp_patch_blocked(values, precomp, block_size: int):
     # values: (dof, Ngrid)
     dof = values.shape[0]
@@ -1004,8 +1048,8 @@ def _interp_patch_any(values, precomp, interp_block_size, G2P):
     """
     if isinstance(interp_block_size, str) and interp_block_size == "dense":
         return values.astype(G2P.dtype) @ G2P.T
-    if interp_block_size is None:
-        return _interp_patch(values, precomp)
+    if interp_block_size is None:  # with a G2P the sum is all in float32, where the whole gather is faster
+        return (_interp_patch_rows if G2P is None else _interp_patch)(values, precomp)
     return _interp_patch_blocked(values, precomp, interp_block_size)
 
 
@@ -1030,8 +1074,8 @@ def _fxd_u_patch_correction(precomp, nt: int, npol: int, dtype, interp_block_siz
 
     Returns ``corr_one(X, dX, density, target)`` on the target's patch, linear in the density.
     """
-    G2P = _grid_to_polar(precomp, precomp.ngrid, dtype)
     interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
+    G2P, density_precomp = _polar_maps(precomp, precomp.ngrid, dtype, interp_block_size)
     invNt = 1.0 / nt
     invNp = 1.0 / npol
 
@@ -1072,7 +1116,11 @@ def _fxd_u_patch_correction(precomp, nt: int, npol: int, dtype, interp_block_siz
         MPolar = laplace_fxd_u(dxp, jnp.ones((precomp.npolar,)))
         MPolar = MPolar * (rp * precomp.Ppou)[:, None]
 
-        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
+        if G2P is not None:
+            MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
+        else:  # the polar nodes join the grid nodes, with the densities interpolated to them
+            GiF = jnp.concatenate([GiF, _polar_densities(GiF, density_precomp, interp_block_size)], axis=-1)
+            MGrid = jnp.concatenate([MGrid, MPolar], axis=0)
 
         if GiF.ndim == 2:
             return GiF @ MGrid  # (K, 3)
@@ -1362,14 +1410,18 @@ def laplace_dx_u_eval_singular(
         MPolar = laplace_dx_u(dxp, Pn.T, jnp.ones((precomp.npolar,)))
         MPolar = MPolar * (rp * precomp.Ppou)
 
-        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
+        if G2P is not None:
+            MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
+        else:  # the polar nodes join the grid nodes, with the densities interpolated to them
+            GiF = jnp.concatenate([GiF, _polar_densities(GiF, density_precomp, interp_block_size)], axis=-1)
+            MGrid = jnp.concatenate([MGrid, MPolar], axis=0)
 
         return jnp.sum(GiF * MGrid)
 
-    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
+    interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
+    G2P, density_precomp = _polar_maps(precomp, ngrid, X_trg.dtype, interp_block_size)
     Trg_flat = X_trg.reshape((3, -1)).T
     corr_fn = jax.checkpoint(corr_one) if remat else corr_one
-    interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "b")
 
     if target_chunk_size is None or target_chunk_size <= 0:
         G = gather(X_flat, patch_idx)
@@ -1555,14 +1607,18 @@ def laplace_fxd2_u_eval_singular(
         MPolar = MPolar.reshape((precomp.npolar, hedgehog_order, 9))
         MPolar = jnp.tensordot(MPolar, precomp.hedgehog_wts, axes=(1, 0))
 
-        MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
+        if G2P is not None:
+            MGrid = MGrid + G2P.T @ MPolar  # polar contributions on the grid, without a scatter
+        else:  # the polar nodes join the grid nodes, with the densities interpolated to them
+            GiF = jnp.concatenate([GiF, _polar_densities(GiF, density_precomp, interp_block_size)], axis=-1)
+            MGrid = jnp.concatenate([MGrid, MPolar], axis=0)
 
         return jnp.sum(GiF[:, None] * MGrid, axis=0)
 
-    G2P = _grid_to_polar(precomp, ngrid, X_trg.dtype)
+    interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "gradb")
+    G2P, density_precomp = _polar_maps(precomp, ngrid, X_trg.dtype, interp_block_size)
     Trg_flat = X_trg.reshape((3, -1)).T
     corr_fn = jax.checkpoint(corr_one) if remat else corr_one
-    interp_block_size = _resolve_interp_block_size(interp_block_size, precomp.npolar, "gradb")
 
     if target_chunk_size is None or target_chunk_size <= 0:
         G = gather(X_flat, patch_idx)
