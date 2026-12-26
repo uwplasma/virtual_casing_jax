@@ -83,9 +83,9 @@ def test_targets_off_the_setup_grid_are_refused():
         jax.grad(lambda x: jnp.sum(f(x)))(turned)
     rounded = jnp.nextafter(X, jnp.inf)  # the nodes as another program may round them
     np.testing.assert_allclose(np.asarray(f(rounded)), np.asarray(f(X)), rtol=1e-9, atol=1e-12)
-    missing = X.at[0, 0, 0].set(jnp.nan)
-    with pytest.raises(ValueError, match="target grid of setup"):
-        f(missing)
+    for bad in (jnp.nan, jnp.inf, 1e200):
+        with pytest.raises(ValueError, match="target grid of setup"):
+            f(X.at[0, 0, 0].set(bad))
     with pytest.raises(ValueError, match="must have shape"):
         f(jnp.moveaxis(X, 0, -1))
     single = f(X.astype(jnp.float32))  # rounded nodes are still the nodes

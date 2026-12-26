@@ -1044,10 +1044,10 @@ class VirtualCasingJAX:
             if xtrg.shape not in (nodes.shape, (3, nodes.size // 3)):
                 raise ValueError(f"X_trg must have shape {nodes.shape} or {(3, nodes.size // 3)}, got {xtrg.shape}")
             # The kernels' own limit for "the target is this source node": a target further away,
-            # even by 1e-12, meets the singular kernel. Written so that NaN fails.
+            # even by 1e-12, meets the singular kernel.
             targets = jnp.moveaxis(xtrg.reshape(nodes.shape), 0, -1)
             r2 = jnp.sum((targets - jnp.moveaxis(nodes, 0, -1))**2, axis=-1)
-            if not jnp.all(r2 <= same_point_r2(targets)):
+            if not jnp.all(jnp.isfinite(r2) & (r2 <= same_point_r2(targets))):
                 raise ValueError(
                     "X_trg must be the target grid of setup, target_coords(), since B and gradB are "
                     "evaluated for those nodes. With half_period=True that is not the X given to setup. "
