@@ -30,6 +30,11 @@ from test_offsurface_level_choice import (
 )
 
 from virtual_casing_jax import ExteriorFieldConfig, VirtualCasingExteriorField
+from virtual_casing_jax.exterior_field import (
+    _graded_point,
+    _graded_series,
+    _nearest_surface_point,
+)
 
 NFP, NPHI, NTHETA = 3, 32, 48
 
@@ -346,6 +351,45 @@ def test_graded_field_gradient_in_the_surface_field_matches_central_differences(
     numeric = (float(value(surface.B_total + step * direction))
                - float(value(surface.B_total - step * direction))) / (2 * step)
     assert abs(autodiff - numeric) <= 1e-6 * abs(numeric), (autodiff, numeric)
+
+
+def _sharp_ellipse(phi, theta):
+    """Points and outward area vectors of a rotating ellipse of half-axes 1.75 and 0.25 ``A_MINOR``."""
+    delta, u = 0.75 * A_MINOR, theta - NFP * phi
+    R = R0 + A_MINOR * np.cos(theta) + delta * np.cos(u)
+    Rt, Zt = -A_MINOR * np.sin(theta) - delta * np.sin(u), A_MINOR * np.cos(theta) - delta * np.cos(u)
+    Rp, Zp = NFP * delta * np.sin(u), NFP * delta * np.cos(u)
+    c, s = np.cos(phi), np.sin(phi)
+    point = np.stack([R * c, R * s, A_MINOR * np.sin(theta) - delta * np.sin(u)])
+    return point, np.cross(np.stack([Rp * c - R * s, Rp * s + R * c, Zp]), np.stack([Rt * c, Rt * s, Zt]), axis=0)
+
+
+@pytest.mark.parametrize("side, phi, theta, distance", ((1, 5.8425, 2.3291, 1.24e-3), (-1, 5.7445, 2.4778, 1.17e-3)))
+def test_field_is_right_where_the_nearest_sample_leads_to_a_farther_point(side, phi, theta, distance):
+    """At the tip of a sharp ellipse the nearest sample can lie beyond another minimum of the distance.
+
+    The Fourier series holds this surface exactly, so the distance found is the one the target was
+    placed at.  The field data do not resolve the tip as well, which leaves up to 2 % in the field;
+    from the farther point it is off by 9 % inside and by more than its own size outside.
+    """
+    grid = np.meshgrid(np.linspace(0, 2 * np.pi / NFP, NPHI, endpoint=False), np.linspace(0, 2 * np.pi, NTHETA, endpoint=False),
+                       indexing="ij")
+    gamma, area = _sharp_ellipse(*grid)
+    nodes = gamma.reshape(3, -1).T
+    surface = replace(
+        _rotating_ellipse(NPHI, NTHETA, NFP), gamma=jnp.asarray(gamma), area_vector=jnp.asarray(area),
+        normal=jnp.asarray(area / np.linalg.norm(area, axis=0)),
+        B_total=jnp.asarray((_ring_field(nodes) + _z_axis_field(nodes)).T.reshape(gamma.shape)))
+    foot, outward = _sharp_ellipse(np.array([phi]), np.array([theta]))
+    target = (foot + side * distance * A_MINOR * outward / np.linalg.norm(outward, axis=0)).T
+    series = _graded_series(surface.gamma, surface.B_total, NFP)
+    angles = _nearest_surface_point(lambda a, b: _graded_point(series, a, b)[0], series["cloud"],
+                                    series["cloud_angles"], series["cloud_spacing"], jnp.asarray(target[0]))
+    found = np.linalg.norm(_graded_point(series, *angles)[0] - target[0])
+    np.testing.assert_allclose(found, distance * A_MINOR, rtol=1e-6)
+    (value,), _ = _accurate(_field(surface, 6), target, 0)
+    expected = _ring_field(target) if side > 0 else -_z_axis_field(target)
+    assert np.max(np.abs(value - expected)) <= 3e-2 * np.max(np.abs(expected))
 
 
 def test_no_targets_give_empty_arrays(field):
