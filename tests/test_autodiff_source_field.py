@@ -92,6 +92,19 @@ def test_targets_off_the_setup_grid_are_refused():
     np.testing.assert_allclose(np.asarray(single), np.asarray(f(X)), rtol=1e-4, atol=1e-5)
 
 
+def test_batched_targets_give_the_values_of_plain_calls():
+    """Traced targets are not checked against the nodes; value and gradient stay the same."""
+    vc, X, B0, _, weight = _setup()
+
+    def loss(x):
+        return jnp.sum(weight * vc.compute_external_B_autodiff(B0, X_trg=x))
+
+    value, grad = jax.vmap(jax.value_and_grad(loss))(X[None])
+    plain_value, plain_grad = jax.value_and_grad(loss)(X)
+    np.testing.assert_allclose(float(value[0]), float(plain_value), rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(grad[0]), np.asarray(plain_grad), rtol=1e-9, atol=1e-12)
+
+
 def test_half_period_targets_are_the_resampled_nodes():
     """With ``half_period`` the nodes are not the ``X`` of setup, and there B and its derivative hold."""
     nfp, n = 2, 12
