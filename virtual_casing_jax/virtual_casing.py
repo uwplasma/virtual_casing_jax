@@ -26,6 +26,7 @@ import jax
 import jax.numpy as jnp
 from jax.custom_derivatives import SymbolicZero
 
+from .kernels import same_point_r2
 from .utils import (
     autotune_chunk_sizes, build_offsurface_levels, concrete_value, resolve_chunk_sizes, warn_if_x64_needed,
 )
@@ -41,6 +42,7 @@ from .surface_ops import (
 from .functional import _B_on_quad, _gradB_on_quad
 from .integrals import (
     curl_single_layer_gradient,
+    field_period_target_coords,
     laplace_fxd_u_eval_singular,
     laplace_fxd_u_eval_vec_singular,
     laplace_fxd2_u_eval,
@@ -1000,6 +1002,11 @@ class VirtualCasingJAX:
         and in the source field ``B0``: ``Bext`` is linear in ``B0``, so the
         ``B0`` tangent is ``Bext`` of the tangent field. The surface set by
         :meth:`setup` is not an input of the rule.
+
+        ``X_trg`` must be the target grid of :meth:`setup`: the singular
+        correction, the ``B0/2`` jump and ``gradB`` all belong to those nodes.
+        Other values raise ``ValueError`` (traced ones are not checked). Use the
+        off-surface API for other points.
         """
         if X_trg is None:
             raise ValueError("X_trg must be provided for autodiff-enabled evaluation")
@@ -1019,15 +1026,34 @@ class VirtualCasingJAX:
             "remat": remat,
         }
 
+        def _check_nodes(xtrg):
+            if isinstance(xtrg, jax.core.Tracer) or isinstance(self.surface_coord, jax.core.Tracer):
+                return
+            self._ensure_b_setup(quad_nt, quad_np, digits)
+            quad = self._b_setup.quad_coord
+            nodes = field_period_target_coords(quad, self.trg_nt, self.trg_np, self.nfp_eff)
+            if xtrg.size != nodes.size:  # compute_external_B names the expected shape
+                return
+            # The kernels' own limit for "the target is this source node": a target further away,
+            # even by 1e-12, meets the singular kernel.
+            offset = jnp.moveaxis(xtrg.reshape(nodes.shape) - nodes, 0, -1)
+            if jnp.any(jnp.sum(offset**2, axis=-1) > same_point_r2(jnp.moveaxis(nodes, 0, -1))):
+                raise ValueError(
+                    "X_trg must be the target grid of setup, since B and gradB are evaluated "
+                    "for those nodes; use compute_external_B_offsurf for other points"
+                )
+
         # B0 is an argument of the rule, not a closure: a closed-over tracer
         # leaks out of the rule (UnexpectedTracerError under jax.grad).
         @jax.custom_jvp
         def _eval(b0, xtrg):
+            _check_nodes(xtrg)
             return self.compute_external_B(b0, X_trg=xtrg, **options)
 
         def _eval_jvp(primals, tangents):
             b0, xtrg = primals
             db0, dxtrg = tangents
+            _check_nodes(xtrg)
             if isinstance(db0, SymbolicZero):
                 b = _eval(b0, xtrg)
                 db = jnp.zeros_like(b)

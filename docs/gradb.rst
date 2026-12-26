@@ -161,10 +161,11 @@ This provides **exact on-surface derivatives** consistent with the C++
 ``ComputeGradB`` operator, and it avoids differentiating through the
 singular correction machinery.
 
-``X_trg`` in the on-surface API is limited to a one-to-one perturbation of the
-configured target grid. It must contain exactly ``trg_nt * trg_np`` points.
-Use the off-surface API for arbitrary target sets. The ``B/2`` jump term stays
-anchored to the configured surface nodes.
+``X_trg`` in the on-surface API must be the target grid of ``setup``. The
+singular correction, the ``B/2`` jump and ``gradB`` belong to those nodes, so at
+any other point neither the value nor the derivative is that of the field.
+``compute_external_B_autodiff`` raises ``ValueError`` there. Use the off-surface
+API for other points.
 
 For off-surface GradB, no custom JVP is used. The kernels are smooth
 off the surface, so JAX can differentiate through the direct quadrature

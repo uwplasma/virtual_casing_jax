@@ -5,6 +5,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from virtual_casing_jax import VirtualCasingJAX, testdata
 
@@ -63,3 +64,22 @@ def test_forward_mode_in_both_inputs_adds_the_two_tangents():
     np.testing.assert_allclose(np.asarray(in_x), np.asarray(jnp.einsum("kitp,itp->ktp", gradb, dX)), rtol=1e-12, atol=1e-15)
     # Bext is linear in B0
     np.testing.assert_allclose(np.asarray(in_b), np.asarray(vc.compute_external_B(dB, X_trg=X)), rtol=1e-10, atol=1e-15)
+
+
+def test_targets_off_the_setup_grid_are_refused():
+    """B and gradB belong to the nodes of setup: elsewhere the rule returned the gradB of the nodes."""
+    vc, X, B0, _, _ = _setup()
+
+    def f(x):
+        return vc.compute_external_B_autodiff(B0, X_trg=x)
+
+    turned = jnp.roll(X, 1, axis=2)  # points of the surface, but not the target of each row
+    for targets in (turned, turned.reshape(3, -1), X * (1 + 1e-12)):
+        with pytest.raises(ValueError, match="target grid of setup"):
+            f(targets)
+        with pytest.raises(ValueError, match="target grid of setup"):
+            jax.jvp(f, (targets,), (jnp.ones_like(targets),))
+    with pytest.raises(ValueError, match="target grid of setup"):
+        jax.grad(lambda x: jnp.sum(f(x)))(turned)
+    rounded = jnp.nextafter(X, jnp.inf)  # the nodes as another program may round them
+    np.testing.assert_allclose(np.asarray(f(rounded)), np.asarray(f(X)), rtol=1e-9, atol=1e-12)
