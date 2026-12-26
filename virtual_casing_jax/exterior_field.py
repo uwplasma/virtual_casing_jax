@@ -307,6 +307,7 @@ _SAFETY = 10.0
 #: Fewest nodes of the default rule: resolving a distance does not depend on the data.
 _MIN_NODES = (256, 512)
 
+_STARTS = 8  # cloud samples the nearest-point search starts from
 _ROUTE_FACTOR = 30.0  # closed-form error over the squared level difference, gate cases
 
 
@@ -431,11 +432,13 @@ def _graded_point(series, theta, phi):
 def _nearest_surface_point(position, cloud, cloud_angles, spacing, point, steps: int = 6):
     """Angles of the surface point nearest ``point``, for ``position(a, b)``.
 
-    The nearest sample of the ``cloud`` (positions and their angles), then Newton
-    on the squared distance with steps no longer than two cloud ``spacing``s,
-    keeping the best iterate.
+    From each of the ``_STARTS`` nearest samples of the ``cloud`` (positions and
+    their angles), Newton on the squared distance with steps no longer than two
+    cloud ``spacing``s, keeping the best iterate.  One start is not enough: where
+    the surface bends sharply, the sample nearest a target close to it can lie
+    beyond another minimum of the distance.
     """
-    start = cloud_angles[jnp.argmin(jnp.sum((cloud - point) ** 2, axis=1))]
+    nearest = jax.lax.top_k(-jnp.sum((cloud - point) ** 2, axis=1), min(_STARTS, cloud.shape[0]))[1]
     limit = 2.0 * spacing
 
     def distance2(angles):
@@ -454,7 +457,12 @@ def _nearest_surface_point(position, cloud, cloud_angles, spacing, point, steps:
         better = value < best_value
         return (angles, jnp.where(better, angles, best), jnp.where(better, value, best_value)), None
 
-    return jax.lax.scan(step, (start, start, distance2(start)), None, length=steps)[0][1]
+    def descend(start):
+        return jax.lax.scan(step, (start, start, distance2(start)), None, length=steps)[0][1:]
+
+    # one start after the other: the memory of a single one
+    found, values = jax.lax.map(descend, cloud_angles[nearest])
+    return found[jnp.argmin(values)]
 
 
 def _graded_sources(series, center, distance, nodes):
