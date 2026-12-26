@@ -169,14 +169,17 @@ class MirrorExteriorField:
         floor = _FLOOR * extent
 
         def locate(panel, cloud, x):
-            """Nearest point of a patch: ``(u*, v*, X_u, X_v)`` and the distance."""
+            """Nearest point of a patch: ``(u*, v*, X_u, X_v)``, the distance and the offset, held fixed in derivatives.
+
+            They only place the quadrature nodes and the lift, on which the field doesn't depend.
+            """
             x = jax.lax.stop_gradient(x)
             t = _nearest_surface_point(lambda a, b: panel.position(jnp.clip(a, 0.0, 1.0), _TWO_PI * b),
                                        cloud, angles, spacing, x)
             u, v = jnp.clip(t[0], 0.0, 1.0), _TWO_PI * t[1]
             foot = panel.position(u, v)
             _, x_u, x_v = _tangents(panel.position, jnp.clip(u, 1e-6, 1.0 - 1e-6), v)  # not at an axis, where X_v = 0
-            return (u, v, x_u, x_v), jnp.linalg.norm(x - foot), x - foot
+            return jax.lax.stop_gradient(((u, v, x_u, x_v), jnp.linalg.norm(x - foot), x - foot))
 
         def one(x):
             found = [locate(p, c, x) for p, c in zip(self.panels, clouds)]

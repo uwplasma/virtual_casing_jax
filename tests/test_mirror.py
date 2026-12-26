@@ -108,6 +108,55 @@ def test_autodiff_through_the_sources():
     assert np.abs(ad - jax.jacfwd(exact)(0.5)).max() < 1e-7 * np.abs(ad).max()
 
 
+def wall(p):
+    return lambda z, v: 1.0 + p[0] * jnp.cos(2 * v) + p[1] * jnp.sin(v - 0.3) * jnp.cos(2 * z)
+
+
+SHAPE = jnp.array([0.15, 0.1])
+RIM = float(wall(SHAPE)(1.0, 0.7))
+INNER = lambda x: dipole(x, [0.1, -0.1, 0.2], jnp.array([1e5, 2e5, 3e5]))
+OUTER = lambda x: dipole(x, [2.2, 0.5, 0.4], jnp.array([-4e5, 1e5, 2e5]))
+
+
+@pytest.fixture(scope="module")
+def shape_derivative():
+    """Reverse-mode derivative in the wall shape at two targets of one call, largest per target, relative to the field.
+
+    The field outside is the inner source's for any wall, so the exact derivative is zero."""
+    field = lambda p, x: MirrorExteriorField(build(wall(p), INNER, OUTER), nodes=(12, 256), plain_nodes=(24, 64)).B_plasma_xyz(x)
+    derivative = jax.jit(jax.jacrev(field))
+    return lambda x: np.abs(derivative(SHAPE, x)).max((1, 2)) / np.abs(jax.vmap(INNER)(x)).max(1)
+
+
+def test_shape_derivative_on_the_axis_above_a_cap(shape_derivative):
+    """The nearest-point search starts at its answer on the axis, and the derivative of its zero step is NaN.
+
+    The second target, off the axis, has to keep its own derivative."""
+    assert (shape_derivative(jnp.array([[0.0, 0.0, 1.1], [0.4, 0.2, 1.1]])) < 1e-10).all()
+
+
+def test_shape_derivative_close_to_the_rim(shape_derivative):
+    """The quadrature centre has to stay fixed: following it costs two digits here."""
+    x = jnp.array([[r * np.cos(0.7), r * np.sin(0.7), z] for r, z in ((RIM + 1e-3, 1.0), (RIM + 1e-3, 1.001))])
+    assert (shape_derivative(x) < 3e-5).all()
+
+
+def test_nonzero_shape_derivative_matches_differences():
+    """With the surface field kept as a function of the surface coordinates, the field outside does depend on the wall."""
+    panels = build(wall(SHAPE), INNER, OUTER)
+    x = jnp.array([[0.0, 0.0, 1.1], [0.4, 0.2, 1.1], [(RIM + 0.05) * np.cos(0.7), (RIM + 0.05) * np.sin(0.7), 1.0]])
+
+    def field(p):
+        moved = [new._replace(field=old.field) for new, old in zip(build(wall(p), INNER, OUTER), panels)]
+        return MirrorExteriorField(moved, nodes=(12, 256), plain_nodes=(24, 64)).B_plasma_xyz(x)
+
+    value, reverse, step = jax.jit(field), jax.jit(jax.jacrev(field))(SHAPE), 1e-4
+    differences = np.stack([(value(SHAPE + step * e) - value(SHAPE - step * e)) / (2 * step) for e in jnp.eye(2)], -1)
+    size = np.abs(differences).max((1, 2))
+    assert (size > 1e-2 * np.abs(value(SHAPE)).max(1)).all()
+    assert (np.abs(reverse - differences).max((1, 2)) < 1e-5 * size).all()
+
+
 def test_bad_arguments(cylinder):
     with pytest.raises(ValueError):
         cylinder[0].B_and_derivatives_xyz(jnp.zeros((1, 3)), branch="x")
