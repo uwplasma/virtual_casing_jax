@@ -980,6 +980,16 @@ class VirtualCasingJAX:
             self._jit_cache[key] = fn
         return fn(B0)
 
+    def target_coords(self, *, quad_nt: int | None = None, quad_np: int | None = None, digits: int | None = None):
+        """Return the on-surface targets, shape ``(3, trg_nt, trg_np)``.
+
+        These are nodes of the quadrature grid. With ``half_period=True``
+        :meth:`setup` resamples the surface, so they differ from its ``X`` by the
+        error of that interpolation. The options are those of the evaluation.
+        """
+        self._ensure_b_setup(quad_nt, quad_np, self.digits if digits is None else int(digits))
+        return field_period_target_coords(self._b_setup.quad_coord, self.trg_nt, self.trg_np, self.nfp_eff)
+
     def compute_external_B_autodiff(
         self,
         B0,
@@ -1003,7 +1013,8 @@ class VirtualCasingJAX:
         ``B0`` tangent is ``Bext`` of the tangent field. The surface set by
         :meth:`setup` is not an input of the rule.
 
-        ``X_trg`` must be the target grid of :meth:`setup`: the singular
+        ``X_trg`` must be the target grid of :meth:`setup`, as returned by
+        :meth:`target_coords`: the singular
         correction, the ``B0/2`` jump and ``gradB`` all belong to those nodes.
         Other values raise ``ValueError`` (traced ones are not checked). Use the
         off-surface API for other points.
@@ -1029,18 +1040,18 @@ class VirtualCasingJAX:
         def _check_nodes(xtrg):
             if isinstance(xtrg, jax.core.Tracer) or isinstance(self.surface_coord, jax.core.Tracer):
                 return
-            self._ensure_b_setup(quad_nt, quad_np, digits)
-            quad = self._b_setup.quad_coord
-            nodes = field_period_target_coords(quad, self.trg_nt, self.trg_np, self.nfp_eff)
-            if xtrg.size != nodes.size:  # compute_external_B names the expected shape
-                return
+            nodes = self.target_coords(quad_nt=quad_nt, quad_np=quad_np, digits=digits)
+            if xtrg.shape not in (nodes.shape, (3, nodes.size // 3)):
+                raise ValueError(f"X_trg must have shape {nodes.shape} or {(3, nodes.size // 3)}, got {xtrg.shape}")
             # The kernels' own limit for "the target is this source node": a target further away,
-            # even by 1e-12, meets the singular kernel.
-            offset = jnp.moveaxis(xtrg.reshape(nodes.shape) - nodes, 0, -1)
-            if jnp.any(jnp.sum(offset**2, axis=-1) > same_point_r2(jnp.moveaxis(nodes, 0, -1))):
+            # even by 1e-12, meets the singular kernel. Written so that NaN fails.
+            targets = jnp.moveaxis(xtrg.reshape(nodes.shape), 0, -1)
+            r2 = jnp.sum((targets - jnp.moveaxis(nodes, 0, -1))**2, axis=-1)
+            if not jnp.all(r2 <= same_point_r2(targets)):
                 raise ValueError(
-                    "X_trg must be the target grid of setup, since B and gradB are evaluated "
-                    "for those nodes; use compute_external_B_offsurf for other points"
+                    "X_trg must be the target grid of setup, target_coords(), since B and gradB are "
+                    "evaluated for those nodes. With half_period=True that is not the X given to setup. "
+                    "Use compute_external_B_offsurf for other points"
                 )
 
         # B0 is an argument of the rule, not a closure: a closed-over tracer

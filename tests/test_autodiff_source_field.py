@@ -83,3 +83,27 @@ def test_targets_off_the_setup_grid_are_refused():
         jax.grad(lambda x: jnp.sum(f(x)))(turned)
     rounded = jnp.nextafter(X, jnp.inf)  # the nodes as another program may round them
     np.testing.assert_allclose(np.asarray(f(rounded)), np.asarray(f(X)), rtol=1e-9, atol=1e-12)
+    missing = X.at[0, 0, 0].set(jnp.nan)
+    with pytest.raises(ValueError, match="target grid of setup"):
+        f(missing)
+    with pytest.raises(ValueError, match="must have shape"):
+        f(jnp.moveaxis(X, 0, -1))
+    single = f(X.astype(jnp.float32))  # rounded nodes are still the nodes
+    np.testing.assert_allclose(np.asarray(single), np.asarray(f(X)), rtol=1e-4, atol=1e-5)
+
+
+def test_half_period_targets_are_the_resampled_nodes():
+    """With ``half_period`` the nodes are not the ``X`` of setup, and there B and its derivative hold."""
+    nfp, n = 2, 12
+    X = jnp.asarray(testdata.surface_coordinates(nfp, True, n, n, surf_type=testdata.SurfType.RotatingEllipseNarrow))
+    B0 = X * 0.02 + jnp.array([0.1, -0.02, 0.05])[:, None, None]
+    vc = VirtualCasingJAX()
+    vc.setup(4, nfp, True, n, n, X, n, n, n, n)
+    nodes = vc.target_coords()
+    assert nodes.shape == X.shape and 1e-6 < float(jnp.max(jnp.abs(nodes - X))) < 0.05
+    with pytest.raises(ValueError, match="half_period=True"):
+        vc.compute_external_B_autodiff(B0, X_trg=X)
+    value, tangent = jax.jvp(lambda x: vc.compute_external_B_autodiff(B0, X_trg=x), (nodes,), (jnp.ones_like(nodes),))
+    np.testing.assert_allclose(np.asarray(value), np.asarray(vc.compute_external_B(B0)), rtol=1e-9, atol=1e-12)
+    gradb = vc.compute_external_gradB(B0)
+    np.testing.assert_allclose(np.asarray(tangent), np.asarray(jnp.sum(gradb, axis=1)), rtol=1e-9, atol=1e-10)

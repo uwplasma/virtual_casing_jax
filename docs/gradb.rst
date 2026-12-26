@@ -161,7 +161,9 @@ This provides **exact on-surface derivatives** consistent with the C++
 ``ComputeGradB`` operator, and it avoids differentiating through the
 singular correction machinery.
 
-``X_trg`` in the on-surface API must be the target grid of ``setup``. The
+``X_trg`` in the on-surface API must be the target grid of ``setup``, which
+``target_coords()`` returns. With ``half_period=True`` it is not the ``X`` given
+to ``setup``, because the surface is resampled there. The
 singular correction, the ``B/2`` jump and ``gradB`` belong to those nodes, so at
 any other point neither the value nor the derivative is that of the field.
 ``compute_external_B_autodiff`` raises ``ValueError`` there. Use the off-surface
