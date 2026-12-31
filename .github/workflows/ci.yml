@@ -50,7 +50,7 @@ jobs:
           changed=$(git diff --name-only "origin/${BASE_REF}...HEAD")
           echo "changed files:"
           echo "${changed}"
-          if [ -z "${changed}" ] || printf '%s\n' "${changed}" | grep -qvE '^(docs/|[^/]+\.(md|rst)$|(LICENSE|NOTICE|CITATION\.cff|codecov\.yml)$)'; then
+          if [ -z "${changed}" ] || printf '%s\n' "${changed}" | grep -qvE '^(docs/|[^/]+\.(md|rst)$|(LICENSE|NOTICE|codecov\.yml)$)'; then
             echo "code=true" >> "${GITHUB_OUTPUT}"
             echo "code paths touched: taking the full suite"
           else
