@@ -101,50 +101,55 @@ float64 arrays. For example, launch your Python script with
 `JAX_ENABLE_X64=1 python your_script.py`. The SIMSOPT wrapper requests six
 digits by default.
 
-The SIMSOPT-compatible wrapper can be used as a drop-in virtual-casing
-calculation when SIMSOPT is installed:
+This example runs as pasted. It builds a three-period rotating ellipse with a
+field known in closed form, recovers the external part from the total field, and
+differentiates through the surface:
 
 ```python
-from virtual_casing_jax import VirtualCasing
+import jax
 
-vc = VirtualCasing.from_vmec(
-    "wout_example.nc",
-    src_nphi=32,
-    trgt_nphi=32,
-    trgt_ntheta=32,
-    filename="auto",
+jax.config.update("jax_enable_x64", True)
+
+import jax.numpy as jnp
+from virtual_casing_jax import SurfType, VirtualCasingJAX, VirtualCasingTestData
+
+nfp, half_period, nt, npol, digits = 3, False, 12, 24, 3
+X = VirtualCasingTestData.surface_coordinates(
+    nfp, half_period, nt, npol, SurfType.RotatingEllipseWide
+)
+# The total field on a finer source grid, and the exact external part to compare with
+Be, Bi = VirtualCasingTestData.magnetic_field_data(
+    nfp, half_period, nt, npol, X, 2 * nt, 2 * npol
+)
+B_total = Be + Bi
+B_exact, _ = VirtualCasingTestData.magnetic_field_data(
+    nfp, half_period, nt, npol, X, nt, npol
 )
 
-B_external_normal = vc.B_external_normal
-```
+vc = VirtualCasingJAX()
+vc.setup(digits, nfp, half_period, nt, npol, X, 2 * nt, 2 * npol, nt, npol)
+B_external = vc.compute_external_B(B_total).reshape(B_exact.shape)
+error = jnp.abs(B_external - B_exact).max() / jnp.abs(B_exact).max()
+print("relative error", float(error))
 
-For lower-level JAX workflows, use `VirtualCasingJAX` directly after
-preparing surface coordinates and magnetic-field arrays:
+plan = vc.plan_precision(digits=digits)
 
-```python
-from virtual_casing_jax import VirtualCasingJAX
 
-vc_jax = VirtualCasingJAX()
-vc_jax.setup(digits, nfp, stellsym, Nt, Np, gamma, Nt, Np, Nt, Np)
-B_external = vc_jax.compute_external_B(B_total)
+def loss(surface):
+    vc = VirtualCasingJAX()
+    vc.setup(digits, nfp, half_period, nt, npol, surface, 2 * nt, 2 * npol, nt, npol)
+    return jnp.sum(vc.compute_internal_B(B_total, precision=plan) ** 2)
+
+
+grad = jax.grad(loss)(X)
+print("gradient", grad.shape, float(jnp.abs(grad).max()))
 ```
 
 ### Differentiable in the surface geometry
 
 `compute_external_B` and `compute_internal_B` are differentiable in the source
 field directly. They are also differentiable in the surface coordinates once
-the geometry-dependent precision selection has been frozen:
-
-```python
-plan = vc_jax.plan_precision(digits=4)
-
-def loss(surface_coord):
-    vc = VirtualCasingJAX()
-    vc.setup(digits, nfp, stellsym, Nt, Np, surface_coord, Nt, Np, Nt, Np)
-    return objective(vc.compute_internal_B(B_total, precision=plan))
-
-grad = jax.grad(loss)(surface_coord)
-```
+the geometry-dependent precision selection has been frozen, as `plan` does above.
 
 `precision=plan` reuses concrete quadrature sizes and singular-patch indices,
 while the numerical surface geometry remains differentiable. Recreate the plan
@@ -271,7 +276,7 @@ This field wrapper is not a self-consistent SOL or edge-MHD solver.
 ## Citing
 
 If you use `virtual_casing_jax`, please cite the software it is translated from
-and the papers describing the method (also listed in [CITATION.cff](CITATION.cff)):
+and the papers describing the method:
 
 - D. Malhotra, B. Medasani, M. Landreman, C. Smiet, A. Cerfon, *virtual-casing: the virtual-casing principle on toroidal surfaces*, https://github.com/hiddenSymmetries/virtual-casing, [doi:10.5281/zenodo.23619289](https://doi.org/10.5281/zenodo.23619289).
 - D. Malhotra, *BIEST: Boundary Integral Equation Solver for Taylor states*, https://github.com/dmalhotra/BIEST, [doi:10.5281/zenodo.23511944](https://doi.org/10.5281/zenodo.23511944).
